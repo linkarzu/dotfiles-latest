@@ -4406,17 +4406,17 @@ local function open_in_file_manager()
   local file_path = vim.fn.expand("%:p")
   if file_path ~= "" then
     -- -- Open in Finder or in ForkLift
-    -- local command = "open -R " .. vim.fn.shellescape(file_path)
-    local command = "open -a ForkLift " .. vim.fn.shellescape(file_path)
+    local command = "open -R " .. vim.fn.shellescape(file_path)
+    -- local command = "open -a ForkLift " .. vim.fn.shellescape(file_path)
     vim.fn.system(command)
-    print("Opened file in ForkLift: " .. file_path)
+    print("Opened file in Finder: " .. file_path)
   else
     print("No file is currently open")
   end
 end
 
-vim.keymap.set({ "n", "v", "i" }, "<M-f>", open_in_file_manager, { desc = "[P]Open current file in file explorer" })
-vim.keymap.set("n", "<leader>fO", open_in_file_manager, { desc = "[P]Open current file in file explorer" })
+vim.keymap.set({ "n", "v", "i" }, "<M-f>", open_in_file_manager, { desc = "[P]Open current file in Finder" })
+vim.keymap.set("n", "<leader>fO", open_in_file_manager, { desc = "[P]Open current file in Finder" })
 
 -- HACK: Is Neovide just for Visual Effects? | Open LazyGit files, Disable Plugins, TMUX and more
 -- https://youtu.be/rNYtfA4zlO4

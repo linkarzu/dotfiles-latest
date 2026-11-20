@@ -179,6 +179,16 @@ M.setup = function(opts)
         end
       end, { buffer = buf_id, noremap = true, silent = true, desc = "[P]Open with default app" })
 
+      -- Reveal the selected file or directory in Finder
+      vim.keymap.set("n", keymaps.reveal_in_finder, function()
+        local curr_entry = mini_files.get_fs_entry()
+        if curr_entry then
+          vim.system({ "open", "-R", curr_entry.path }, { stdout = false, stderr = false })
+        else
+          vim.notify("No file or directory selected", vim.log.levels.WARN)
+        end
+      end, { buffer = buf_id, noremap = true, silent = true, desc = "[P]Reveal in Finder" })
+
       -- Preview the selected image in macOS Quick Look
       --
       -- NOTE: This is for macOS, to preview in a neovim popup see below

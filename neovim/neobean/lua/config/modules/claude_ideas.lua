@@ -101,9 +101,15 @@ local function section(buf, head_row)
     end
   end
   local sec = { head = head_row, title = title, last = last }
-  local meta_text = (line_at(buf, head_row + 1) or ""):match(meta_pattern)
-  if meta_text and head_row + 1 <= last then
-    sec.meta_row = head_row + 1
+  -- the hidden line is the first non-blank line, a formatter can put a blank
+  -- line between it and the heading
+  local row = head_row + 1
+  while row <= last and blank(line_at(buf, row)) do
+    row = row + 1
+  end
+  local meta_text = row <= last and line_at(buf, row):match(meta_pattern)
+  if meta_text then
+    sec.meta_row = row
     sec.meta = parse_meta(meta_text)
   end
   for row = (sec.meta_row or head_row) + 1, last do
@@ -506,7 +512,10 @@ local function open_request(req)
       if answer.label == "Allow" then
         req.respond({ allow = true })
       else
-        req.respond({ allow = false, message = answer.custom and ("The user denied this: " .. answer.custom) or nil })
+        req.respond({
+          allow = false,
+          message = answer.custom and ("The user denied this: " .. answer.custom) or nil,
+        })
       end
       remove_request(req)
     end)
@@ -765,6 +774,9 @@ local function system_prompt(idea)
       .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
     "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
       .. " (AskUserQuestion is not available). Ask one question at a time.",
+    "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
+      .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
+      .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
     "- Match the Markdown style of the user's note.",
     '- End your final message with one line: "Result: <what you did, at most 12 words>".',
   }, "\n")
@@ -772,6 +784,21 @@ end
 
 local function session_exists(session)
   return vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. session .. ".jsonl") ~= ""
+end
+
+-- Session ids of the Claude processes running right now (an interactive tab,
+-- or a run of mine), from Claude Code's ~/.claude/sessions/<pid>.json
+local function open_sessions()
+  local open = {}
+  for _, file in ipairs(vim.fn.glob(vim.fn.expand("~/.claude/sessions") .. "/*.json", false, true)) do
+    local pid = tonumber(vim.fn.fnamemodify(file, ":t:r"))
+    local ok, info = pcall(vim.json.decode, table.concat(vim.fn.readfile(file), "\n"))
+    -- signal 0 only checks that the process is alive
+    if pid and ok and type(info) == "table" and info.sessionId and vim.uv.kill(pid, 0) == 0 then
+      open[info.sessionId] = pid
+    end
+  end
+  return open
 end
 
 local function describe_tool(name, input)
@@ -979,6 +1006,16 @@ dispatch = function(idea, quiet)
     vim.notify(idea.title .. ": folder not found: " .. idea.cwd, vim.log.levels.ERROR, { title = "Claude" })
     return
   end
+  -- two processes on one session both write its transcript and lose messages
+  local pid = open_sessions()[idea.session]
+  if pid then
+    vim.notify(
+      idea.title .. ": this conversation is open in another Claude (pid " .. pid .. "), close it there first",
+      vim.log.levels.WARN,
+      { title = "Claude" }
+    )
+    return
+  end
   if not start_server() then
     return
   end
@@ -1145,6 +1182,88 @@ local function folders(note)
   return items
 end
 
+-- The first thing I typed in a session transcript
+local function first_prompt(file)
+  local count = 0
+  for line in io.lines(file) do
+    count = count + 1
+    if count > 200 then
+      break
+    end
+    local ok, ev = pcall(vim.json.decode, line)
+    if ok and type(ev) == "table" and ev.type == "user" and ev.message then
+      local content = ev.message.content
+      if type(content) == "table" then
+        for _, item in ipairs(content) do
+          if type(item) == "table" and item.type == "text" then
+            content = item.text
+            break
+          end
+        end
+      end
+      if type(content) == "string" and not content:match("^%s*<") then
+        return vim.trim(content:gsub("%s+", " "))
+      end
+    end
+  end
+end
+
+-- Recent Claude conversations of a folder, newest first, without the runs
+-- that ideas started (they begin with "Pending @claude lines")
+local function conversations(path)
+  local real = vim.uv.fs_realpath(path) or path
+  local dir = vim.fn.expand("~/.claude/projects") .. "/" .. real:gsub("[^%w%-]", "-")
+  local files = {}
+  for _, file in ipairs(vim.fn.glob(dir .. "/*.jsonl", false, true)) do
+    local stat = vim.uv.fs_stat(file)
+    if stat then
+      table.insert(files, { file = file, mtime = stat.mtime.sec })
+    end
+  end
+  table.sort(files, function(a, b)
+    return a.mtime > b.mtime
+  end)
+  local open = open_sessions()
+  local items = {}
+  for _, f in ipairs(files) do
+    local prompt = first_prompt(f.file)
+    if prompt and not prompt:match("^Pending @claude lines") then
+      local session = vim.fn.fnamemodify(f.file, ":t:r")
+      table.insert(items, { session = session, mtime = f.mtime, prompt = prompt, open = open[session] })
+      if #items >= 20 then
+        break
+      end
+    end
+  end
+  return items
+end
+
+-- New conversation, or continue one of the folder's recent conversations
+local function pick_conversation(path, title, done)
+  local items = { { label = "New conversation" } }
+  vim.list_extend(items, conversations(path))
+  vim.ui.select(items, {
+    prompt = 'Which conversation does "' .. title .. '" continue?',
+    format_item = function(item)
+      if item.label then
+        return item.label
+      end
+      local prompt = #item.prompt > 90 and item.prompt:sub(1, 90) .. "…" or item.prompt
+      return string.format(
+        "%s%s  %s",
+        os.date("%m-%d %H:%M", item.mtime),
+        item.open and " (open in a tab)" or "",
+        prompt
+      )
+    end,
+  }, function(choice)
+    if not choice then
+      return done(nil)
+    end
+    done(choice.session or vim.fn.system({ "uuidgen" }):lower():gsub("%s", ""))
+  end)
+end
+
 function M.summon()
   acknowledge()
   local buf = api.nvim_get_current_buf()
@@ -1174,19 +1293,27 @@ function M.summon()
         or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))
     end,
   }, function(choice)
-    local row = api.nvim_buf_get_extmark_by_id(buf, ns_head, mark, {})[1]
-    api.nvim_buf_del_extmark(buf, ns_head, mark)
-    if not choice or not row then
+    if not choice then
+      api.nvim_buf_del_extmark(buf, ns_head, mark)
       return
     end
-    local session = vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")
-    local line = string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~"))
-    api.nvim_buf_set_lines(buf, row + 1, row + 1, false, { line })
-    conceal_meta(buf)
-    local fresh = section(buf, row)
-    if fresh and fresh.meta then
-      dispatch(idea_for(buf, fresh))
-    end
+    -- the first picker has to close before the next one opens
+    vim.schedule(function()
+      pick_conversation(choice.path, sec.title, function(session)
+        local row = api.nvim_buf_get_extmark_by_id(buf, ns_head, mark, {})[1]
+        api.nvim_buf_del_extmark(buf, ns_head, mark)
+        if not session or not row then
+          return
+        end
+        local line = string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~"))
+        api.nvim_buf_set_lines(buf, row + 1, row + 1, false, { line })
+        conceal_meta(buf)
+        local fresh = section(buf, row)
+        if fresh and fresh.meta then
+          dispatch(idea_for(buf, fresh))
+        end
+      end)
+    end)
   end)
 end
 
@@ -1275,5 +1402,7 @@ M._ideas = ideas
 M._requests = requests
 M._log_prompts = log_prompts
 M._idea_for = idea_for
+M._conversations = conversations
+M._open_sessions = open_sessions
 
 return M

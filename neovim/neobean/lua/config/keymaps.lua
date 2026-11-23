@@ -2328,6 +2328,7 @@ wk.add({
   {
     mode = { "n" },
     { "<leader>t", group = "[P]todo" },
+    { "<leader>a", group = "[P]Claude ideas" },
   },
   {
     mode = { "n", "v" },
@@ -2339,6 +2340,13 @@ wk.add({
     { "<leader>msl", group = "[P]language" },
   },
 })
+
+-- Summon Claude from an H2 of the daily note, see config/modules/claude_ideas.lua
+local claude_ideas = require("config.modules.claude_ideas")
+claude_ideas.setup()
+vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Claude: send this idea's @claude lines" })
+vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Claude: answer waiting question" })
+vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Claude: stop this idea" })
 
 -- Alternative solution proposed by @cashplease-s9m in my video
 -- My complete Neovim markdown setup and workflow in 2025

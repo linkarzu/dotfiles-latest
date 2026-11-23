@@ -1,0 +1,1279 @@
+-- Filename: ~/github/dotfiles-latest/neovim/neobean/lua/config/modules/claude_ideas.lua
+-- ~/github/dotfiles-latest/neovim/neobean/lua/config/modules/claude_ideas.lua
+--
+-- Summon Claude from an H2 of the daily note instead of chatting in a kitty tab
+--
+-- Each H2 (except "Daily Note") becomes an idea the first time I press
+-- <leader>aa under it: I pick the folder it works in, and a hidden line under
+-- the heading keeps its Claude session, so every later summon continues the
+-- same conversation (claude -p --resume) from that folder
+--
+--   ## Lua lesson 2 draft
+--   <!-- claude session=3f2a... cwd=~/github/notes -->
+--   @claude: write the first draft covering tables and loops
+--
+-- - "@claude:" lines are the prompts (a prompt runs until a blank line). A
+--   summon sends all pending ones in the section; lines written while Claude
+--   works go out automatically when it finishes
+-- - Claude edits the note in this buffer, only inside its own section, through
+--   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
+--   can keep typing elsewhere in the note. It never writes the note on disk
+-- - Finished prompts move to a "### Claude log" at the end of the section
+-- - Status shows after the heading, the treesitter-context header copies it
+-- - Questions and permission requests wait for <leader>aq (a box opens from
+--   anywhere, the cursor doesn't move). The kitty tab shows the same dots as
+--   Claude tabs, through the claude_ideas_* user vars that kitty/tab_bar.py reads
+
+local M = {}
+
+local api = vim.api
+local bridge = vim.fn.expand("~/github/dotfiles-latest/claude/claude-ideas-mcp.py")
+local kitty_bin = "/Applications/kitty.app/Contents/MacOS/kitty"
+local skip_titles = { ["Daily Note"] = true }
+local meta_pattern = "^<!%-%- claude (.-) %-%->%s*$"
+local log_heading = "### Claude log"
+
+local ns_status = api.nvim_create_namespace("claude_ideas_status")
+local ns_head = api.nvim_create_namespace("claude_ideas_head")
+local ns_prompt = api.nvim_create_namespace("claude_ideas_prompt")
+local ns_meta = api.nvim_create_namespace("claude_ideas_meta")
+
+-- session id -> idea { session, cwd, model, buf, note, title, head_mark,
+-- status, started, finished, activity, job, inflight, result, partial }
+local ideas = {}
+-- questions and permission requests waiting for me, oldest first
+local requests = {}
+local server, server_path
+local ticker
+local focused = true
+local unseen -- "done" or "error" finished while kitty showed another window
+
+-- ─── note structure ────────────────────────────────────────────────────────
+
+local function lines_of(buf, first, last)
+  return api.nvim_buf_get_lines(buf, first, last, false)
+end
+
+local function line_at(buf, row)
+  return lines_of(buf, row, row + 1)[1]
+end
+
+local function blank(line)
+  return line == nil or not line:match("%S")
+end
+
+-- Headings of level 1 and 2 outside code fences: { row, level, title }
+local function headings(buf)
+  local out, fence = {}, false
+  for i, line in ipairs(lines_of(buf, 0, -1)) do
+    if line:match("^%s*```") or line:match("^%s*~~~") then
+      fence = not fence
+    elseif not fence then
+      local hashes, title = line:match("^(#+)%s+(.-)%s*$")
+      if hashes and #hashes <= 2 then
+        table.insert(out, { row = i - 1, level = #hashes, title = title })
+      end
+    end
+  end
+  return out
+end
+
+local function parse_meta(text)
+  local meta = {}
+  for key, value in text:gmatch("(%w+)=(%S+)") do
+    meta[key] = value
+  end
+  return meta
+end
+
+-- The section of the H2 at head_row. Rows are 0-based and inclusive:
+-- head, meta_row (hidden line), body_first..body_last, log_row, last
+local function section(buf, head_row)
+  local title = line_at(buf, head_row):match("^##%s+(.-)%s*$")
+  if not title then
+    return nil
+  end
+  local last = api.nvim_buf_line_count(buf) - 1
+  for _, h in ipairs(headings(buf)) do
+    if h.row > head_row then
+      last = h.row - 1
+      break
+    end
+  end
+  local sec = { head = head_row, title = title, last = last }
+  local meta_text = (line_at(buf, head_row + 1) or ""):match(meta_pattern)
+  if meta_text and head_row + 1 <= last then
+    sec.meta_row = head_row + 1
+    sec.meta = parse_meta(meta_text)
+  end
+  for row = (sec.meta_row or head_row) + 1, last do
+    if line_at(buf, row) == log_heading then
+      sec.log_row = row
+      break
+    end
+  end
+  sec.body_first = (sec.meta_row or head_row) + 1
+  sec.body_last = (sec.log_row or last + 1) - 1
+  return sec
+end
+
+local function section_at_cursor(buf)
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local head
+  for _, h in ipairs(headings(buf)) do
+    if h.row > row then
+      break
+    end
+    head = h
+  end
+  if not head or head.level ~= 2 then
+    return nil
+  end
+  return section(buf, head.row)
+end
+
+-- "@claude:" prompts in the body: { first, last, text }
+local function prompt_blocks(buf, sec)
+  local blocks = {}
+  local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
+  local i = 1
+  while i <= #lines do
+    if lines[i]:match("^@claude:") then
+      local first = i
+      while
+        i < #lines
+        and not blank(lines[i + 1])
+        and not lines[i + 1]:match("^@claude:")
+        and not lines[i + 1]:match("^#")
+      do
+        i = i + 1
+      end
+      local text = table.concat(lines, " ", first, i):gsub("^@claude:%s*", ""):gsub("%s+", " ")
+      table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = vim.trim(text) })
+    end
+    i = i + 1
+  end
+  return blocks
+end
+
+-- ─── ideas ─────────────────────────────────────────────────────────────────
+
+local function head_row(idea)
+  if not api.nvim_buf_is_valid(idea.buf) then
+    return nil
+  end
+  local pos = api.nvim_buf_get_extmark_by_id(idea.buf, ns_head, idea.head_mark, {})
+  return pos[1]
+end
+
+local function idea_section(idea)
+  local row = head_row(idea)
+  return row and section(idea.buf, row)
+end
+
+local function mark_range(buf, ns, id)
+  local pos = api.nvim_buf_get_extmark_by_id(buf, ns, id, { details = true })
+  if not pos[1] then
+    return nil
+  end
+  return pos[1], pos[3].end_row or pos[1]
+end
+
+local function inflight_starts(idea)
+  local starts = {}
+  for _, p in ipairs(idea.inflight) do
+    local first = mark_range(idea.buf, ns_prompt, p.mark)
+    if first then
+      starts[first] = true
+    end
+  end
+  return starts
+end
+
+local function pending_blocks(idea, sec)
+  local busy = inflight_starts(idea)
+  return vim.tbl_filter(function(b)
+    return not busy[b.first]
+  end, prompt_blocks(idea.buf, sec))
+end
+
+local function idea_requests(idea)
+  return vim.tbl_filter(function(r)
+    return r.idea == idea
+  end, requests)
+end
+
+local function elapsed(seconds)
+  return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
+end
+
+local function render(idea)
+  local row = head_row(idea)
+  if not row then
+    return
+  end
+  local text, hl
+  if #idea_requests(idea) > 0 then
+    text, hl = "● question waiting  <leader>aq", "ClaudeIdeasQuestion"
+  elseif idea.job then
+    text = "◐ working " .. elapsed(os.time() - idea.started)
+    if idea.activity then
+      text = text .. " · " .. idea.activity
+    end
+    hl = "ClaudeIdeasWorking"
+  elseif idea.status == "done" then
+    text, hl = "✓ done " .. os.date("%H:%M", idea.finished), "ClaudeIdeasDone"
+  elseif idea.status == "error" then
+    text, hl = "✗ failed " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
+  elseif idea.status == "stopped" then
+    text, hl = "■ stopped " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
+  else
+    return
+  end
+  idea.status_mark = api.nvim_buf_set_extmark(idea.buf, ns_status, row, 0, {
+    id = idea.status_mark,
+    virt_text = { { "  " .. text, hl } },
+    virt_text_pos = "eol",
+  })
+end
+
+-- ─── kitty tab dot ─────────────────────────────────────────────────────────
+
+local published
+local function publish()
+  local wid, pid = vim.env.KITTY_WINDOW_ID, vim.env.KITTY_PID
+  if not wid or not pid then
+    return
+  end
+  local busy, waiting, reason = 0, 0, "none"
+  for _, idea in pairs(ideas) do
+    if idea.job then
+      busy = 1
+    end
+  end
+  if #requests > 0 then
+    waiting, reason = 1, "question"
+  elseif unseen then
+    waiting, reason = 1, unseen
+  end
+  local vars = { "claude_ideas_busy=" .. busy, "claude_ideas_waiting=" .. waiting, "claude_ideas_reason=" .. reason }
+  local key = table.concat(vars, " ")
+  if key == published then
+    return
+  end
+  published = key
+  local cmd = { kitty_bin, "@", "--to", "unix:/tmp/kitty-" .. pid, "set-user-vars", "--match", "id:" .. wid }
+  vim.list_extend(cmd, vars)
+  pcall(vim.system, cmd, { text = true })
+end
+
+local function acknowledge()
+  if unseen then
+    unseen = nil
+    publish()
+  end
+end
+
+-- ─── answer boxes ──────────────────────────────────────────────────────────
+
+local function wrap(text, width, indent)
+  local out = {}
+  for _, para in ipairs(vim.split(text or "", "\n", { plain = true })) do
+    local line = indent
+    for word in para:gmatch("%S+") do
+      if #line + #word + 1 > width and vim.trim(line) ~= "" then
+        table.insert(out, line)
+        line = indent
+      end
+      line = (vim.trim(line) == "" and indent or line .. " ") .. word
+    end
+    table.insert(out, line)
+  end
+  return out
+end
+
+-- A box with a text and options, opened over the whole editor
+-- o = { title, text, options = { { label, description } }, multi, custom,
+-- on_goto }; done(nil) when closed for later, { label } / { labels } /
+-- { custom = text } when answered
+local function choose(o, done)
+  local items = vim.deepcopy(o.options)
+  if o.custom then
+    table.insert(items, { label = o.custom, custom = true })
+  end
+  local width = math.min(80, vim.o.columns - 8)
+  local sel, picked, rows = 1, {}, {}
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+
+  local function draw()
+    local lines, desc = {}, {}
+    vim.list_extend(lines, wrap(o.text, width - 2, " "))
+    table.insert(lines, "")
+    for i, item in ipairs(items) do
+      local box = (o.multi and not item.custom) and (picked[i] and "[x] " or "[ ] ") or ""
+      table.insert(lines, string.format(" %s %d. %s%s", i == sel and "›" or " ", i, box, item.label))
+      rows[i] = #lines
+      if item.description and item.description ~= "" then
+        for _, l in ipairs(wrap(item.description, width - 2, "      ")) do
+          table.insert(lines, l)
+          desc[#lines] = true
+        end
+      end
+    end
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    api.nvim_buf_clear_namespace(buf, ns_status, 0, -1)
+    for row in pairs(desc) do
+      api.nvim_buf_set_extmark(buf, ns_status, row - 1, 0, { line_hl_group = "Comment" })
+    end
+    return #lines
+  end
+
+  local height = draw()
+  local footer = o.multi and " j/k move · Space toggle · Enter send · q later "
+    or " j/k move · Enter pick · q later "
+  if o.on_goto then
+    footer = footer:gsub(" $", " · g heading ")
+  end
+  local win = api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = math.min(height, vim.o.lines - 6),
+    row = math.max(1, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = " " .. o.title .. " ",
+    title_pos = "left",
+    footer = footer,
+    footer_pos = "right",
+  })
+  vim.wo[win].cursorline = true
+  vim.wo[win].wrap = false
+
+  local function move(to)
+    sel = math.max(1, math.min(#items, to))
+    draw()
+    api.nvim_win_set_cursor(win, { rows[sel], 0 })
+  end
+  local function close()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  local function pick()
+    local item = items[sel]
+    close()
+    if item.custom then
+      vim.ui.input({ prompt = o.title .. ": " }, function(text)
+        if text and vim.trim(text) ~= "" then
+          done({ custom = vim.trim(text) })
+        else
+          done(nil)
+        end
+      end)
+    elseif o.multi then
+      local labels = {}
+      for i, it in ipairs(items) do
+        if picked[i] then
+          table.insert(labels, it.label)
+        end
+      end
+      if #labels == 0 then
+        labels = { item.label }
+      end
+      done({ labels = labels })
+    else
+      done({ label = item.label })
+    end
+  end
+
+  local function map(lhs, fn)
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+  end
+  map("j", function()
+    move(sel + 1)
+  end)
+  map("k", function()
+    move(sel - 1)
+  end)
+  map("<Down>", function()
+    move(sel + 1)
+  end)
+  map("<Up>", function()
+    move(sel - 1)
+  end)
+  for i = 1, #items do
+    map(tostring(i), function()
+      move(i)
+      if not o.multi then
+        pick()
+      end
+    end)
+  end
+  map(" ", function()
+    if o.multi and not items[sel].custom then
+      picked[sel] = not picked[sel]
+      move(sel)
+    end
+  end)
+  map("<CR>", pick)
+  for _, lhs in ipairs({ "q", "<Esc>" }) do
+    map(lhs, function()
+      close()
+      done(nil)
+    end)
+  end
+  if o.on_goto then
+    map("g", function()
+      close()
+      done(nil)
+      o.on_goto()
+    end)
+  end
+  move(1)
+end
+
+-- ─── requests from Claude ──────────────────────────────────────────────────
+
+local function remove_request(req)
+  for i, r in ipairs(requests) do
+    if r == req then
+      table.remove(requests, i)
+      break
+    end
+  end
+  render(req.idea)
+  publish()
+end
+
+local function goto_idea(idea)
+  local row = head_row(idea)
+  if not row then
+    return
+  end
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if api.nvim_win_get_buf(win) == idea.buf then
+      api.nvim_set_current_win(win)
+      api.nvim_win_set_cursor(win, { row + 1, 0 })
+      return
+    end
+  end
+  api.nvim_set_current_buf(idea.buf)
+  api.nvim_win_set_cursor(0, { row + 1, 0 })
+end
+
+local function describe_permission(params)
+  local input = params.input or {}
+  local name = params.tool_name or "a tool"
+  if name == "Bash" then
+    return "Claude wants to run:\n"
+      .. (input.command or "")
+      .. (input.description and ("\n\n" .. input.description) or "")
+  elseif input.file_path then
+    return string.format("Claude wants to use %s on:\n%s", name, vim.fn.fnamemodify(input.file_path, ":~"))
+  elseif input.url then
+    return string.format("Claude wants to use %s on:\n%s", name, input.url)
+  end
+  local json = vim.json.encode(input)
+  if #json > 400 then
+    json = json:sub(1, 400) .. "…"
+  end
+  return string.format("Claude wants to use %s:\n%s", name, json)
+end
+
+local function open_request(req)
+  local idea = req.idea
+  local on_goto = function()
+    goto_idea(idea)
+  end
+  if req.kind == "permission" then
+    choose({
+      title = idea.title,
+      text = describe_permission(req.params),
+      options = {
+        { label = "Allow", description = "Run it this once" },
+        { label = "Deny", description = "Claude gets told you said no" },
+      },
+      custom = "Deny and tell Claude why…",
+      on_goto = on_goto,
+    }, function(answer)
+      if not answer then
+        return
+      end
+      if answer.label == "Allow" then
+        req.respond({ allow = true })
+      else
+        req.respond({ allow = false, message = answer.custom and ("The user denied this: " .. answer.custom) or nil })
+      end
+      remove_request(req)
+    end)
+    return
+  end
+
+  local questions = req.params.questions or {}
+  local answers = {}
+  local function ask(i)
+    if i > #questions then
+      req.respond(answers)
+      remove_request(req)
+      return
+    end
+    local q = questions[i]
+    local title = idea.title
+    if #questions > 1 then
+      title = string.format("%s (%d/%d)", title, i, #questions)
+    end
+    choose({
+      title = title,
+      text = q.question,
+      options = q.options or {},
+      multi = q.multiSelect,
+      custom = "Type my own answer…",
+      on_goto = on_goto,
+    }, function(answer)
+      if not answer then
+        return -- stays waiting, <leader>aq asks again from the first question
+      end
+      answers[q.question] = answer.custom or answer.label or table.concat(answer.labels, ", ")
+      ask(i + 1)
+    end)
+  end
+  ask(1)
+end
+
+function M.answer()
+  acknowledge()
+  if #requests == 0 then
+    vim.notify("No Claude questions waiting", vim.log.levels.INFO, { title = "Claude" })
+  elseif #requests == 1 then
+    open_request(requests[1])
+  else
+    vim.ui.select(requests, {
+      prompt = "Claude questions waiting",
+      format_item = function(r)
+        return string.format("%s · %s", r.idea.title, r.kind == "permission" and "permission" or "question")
+      end,
+    }, function(req)
+      if req then
+        open_request(req)
+      end
+    end)
+  end
+end
+
+-- ─── note edits from Claude ────────────────────────────────────────────────
+
+local function numbered(buf, first, last)
+  local out = {}
+  for i, line in ipairs(lines_of(buf, first, last + 1)) do
+    table.insert(out, string.format("%d: %s", first + i, line))
+  end
+  return table.concat(out, "\n")
+end
+
+-- After deleting rows at row, keep a single blank line there
+local function squeeze_blank(buf, row)
+  local function is_blank(r)
+    local line = line_at(buf, r)
+    return r >= 0 and line ~= nil and blank(line)
+  end
+  local first, last = row, row - 1
+  while is_blank(first - 1) do
+    first = first - 1
+  end
+  while is_blank(last + 1) do
+    last = last + 1
+  end
+  if last > first then
+    api.nvim_buf_set_lines(buf, first + 1, last + 1, false, {})
+  end
+end
+
+-- Insert lines after the last non-blank line of first..last (or after the
+-- row before first), with blank lines around them
+local function insert_after_text(buf, first, last, new)
+  local row = last
+  while row >= first and blank(line_at(buf, row)) do
+    row = row - 1
+  end
+  local insert = {}
+  if not blank(line_at(buf, row)) then
+    table.insert(insert, "")
+  end
+  vim.list_extend(insert, new)
+  local next_line = line_at(buf, row + 1)
+  if next_line ~= nil and not blank(next_line) then
+    table.insert(insert, "")
+  end
+  api.nvim_buf_set_lines(buf, row + 1, row + 1, false, insert)
+end
+
+local function split_text(text)
+  local new = vim.split(text, "\n", { plain = true })
+  while #new > 0 and blank(new[#new]) do
+    table.remove(new)
+  end
+  return new
+end
+
+local handlers = {}
+
+function handlers.read(idea, params)
+  local sec = assert(idea_section(idea), "Your heading is gone from the note")
+  if params.whole_note then
+    return "Whole note (read only, you can only change your own section):\n"
+      .. numbered(idea.buf, 0, api.nvim_buf_line_count(idea.buf) - 1)
+  end
+  local head = numbered(idea.buf, sec.head, sec.head)
+  if sec.body_last < sec.body_first then
+    return head .. "\n(the section is empty)"
+  end
+  return head .. "\n" .. numbered(idea.buf, sec.body_first, sec.body_last)
+end
+
+function handlers.edit(idea, params)
+  local old, new = params.old_string or "", params.new_string or ""
+  assert(old ~= "", "old_string is empty, use append_to_note_section to add text")
+  for line in (old .. "\n"):gmatch("(.-)\n") do
+    assert(not line:match("^@claude:"), "old_string includes an @claude line, edit around it")
+  end
+  local sec = assert(idea_section(idea), "Your heading is gone from the note")
+  local lines = lines_of(idea.buf, sec.body_first, sec.body_last + 1)
+  local text = table.concat(lines, "\n")
+  local s, e = text:find(old, 1, true)
+  assert(s, "old_string was not found in your section, read_note shows it as it is now")
+  assert(not text:find(old, e + 1, true), "old_string appears more than once, include more context")
+  -- 1-based byte offset in text -> 0-based row and column in the buffer
+  local function pos(offset)
+    local acc = 0
+    for i, l in ipairs(lines) do
+      if offset <= acc + #l + 1 then
+        return sec.body_first + i - 1, offset - acc - 1
+      end
+      acc = acc + #l + 1
+    end
+  end
+  local srow, scol = pos(s)
+  local erow, ecol = pos(e + 1)
+  api.nvim_buf_set_text(idea.buf, srow, scol, erow, ecol, vim.split(new, "\n", { plain = true }))
+  return "Edited the note"
+end
+
+function handlers.append(idea, params)
+  local new = split_text(params.text or "")
+  assert(#new > 0, "text is empty")
+  local sec = assert(idea_section(idea), "Your heading is gone from the note")
+  insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
+  return "Added to the note"
+end
+
+local function on_request(client, line)
+  local function respond(result, err)
+    if client:is_closing() then
+      return
+    end
+    client:write(vim.json.encode({ result = result, error = err }) .. "\n", function()
+      client:close()
+    end)
+  end
+  local ok, req = pcall(vim.json.decode, line)
+  local idea = ok and ideas[req.idea]
+  if not idea then
+    return respond(nil, "This Claude run is not connected to an open note")
+  end
+  if req.method == "ask" or req.method == "permission" then
+    local entry = { idea = idea, kind = req.method, params = req.params or {}, respond = respond }
+    table.insert(requests, entry)
+    render(idea)
+    publish()
+    vim.notify(
+      string.format("%s: %s waiting (<leader>aq)", idea.title, req.method == "ask" and "question" or "permission"),
+      vim.log.levels.WARN,
+      { title = "Claude" }
+    )
+    return
+  end
+  local handler = handlers[req.method]
+  if not handler then
+    return respond(nil, "Unknown method " .. tostring(req.method))
+  end
+  local good, result = pcall(handler, idea, req.params or {})
+  if good then
+    respond(result)
+  else
+    respond(nil, tostring(result):gsub("^.-:%d+: ", ""))
+  end
+end
+
+local function start_server()
+  if server then
+    return true
+  end
+  -- macOS caps socket paths at 104 bytes, so not under stdpath("run")
+  local dir = "/tmp/claude-ideas-" .. vim.uv.getuid()
+  vim.fn.mkdir(dir, "p", "0700")
+  server_path = string.format("%s/nvim-%d.sock", dir, vim.fn.getpid())
+  pcall(vim.uv.fs_unlink, server_path)
+  server = vim.uv.new_pipe(false)
+  local ok, err = server:bind(server_path)
+  if not ok then
+    vim.notify("Claude ideas: socket failed: " .. tostring(err), vim.log.levels.ERROR)
+    server = nil
+    return false
+  end
+  server:listen(16, function()
+    local client = vim.uv.new_pipe(false)
+    server:accept(client)
+    local data = ""
+    client:read_start(function(_, chunk)
+      if not chunk then
+        return
+      end
+      data = data .. chunk
+      local line = data:match("^(.-)\n")
+      if line then
+        client:read_stop()
+        vim.schedule(function()
+          on_request(client, line)
+        end)
+      end
+    end)
+  end)
+  return true
+end
+
+-- ─── running Claude ────────────────────────────────────────────────────────
+
+local function system_prompt(idea)
+  return table.concat({
+    string.format(
+      'You were summoned from the user\'s daily note in Neovim. You own the section "## %s" of %s.',
+      idea.title,
+      idea.note
+    ),
+    'The user writes instructions there as lines starting with "@claude:"; each run lists the ones to do now.'
+      .. " Do only those: other @claude lines you see are still being written and come in a later run.",
+    "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
+      .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
+      .. " Only change your own section: never its heading, the hidden '<!-- claude ... -->' line,"
+      .. " the '### Claude log', or any '@claude:' line (Neovim moves them to the log when you finish).",
+    "- Your work folder is "
+      .. idea.cwd
+      .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
+    "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
+      .. " (AskUserQuestion is not available). Ask one question at a time.",
+    "- Match the Markdown style of the user's note.",
+    '- End your final message with one line: "Result: <what you did, at most 12 words>".',
+  }, "\n")
+end
+
+local function session_exists(session)
+  return vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. session .. ".jsonl") ~= ""
+end
+
+local function describe_tool(name, input)
+  input = input or {}
+  local short = name:gsub("^mcp__ideas__", "")
+  if name == "Bash" then
+    local cmd = (input.command or ""):gsub("%s+", " ")
+    return "running " .. (#cmd > 30 and cmd:sub(1, 30) .. "…" or cmd)
+  elseif input.file_path then
+    return short:lower() .. " " .. vim.fn.fnamemodify(input.file_path, ":t")
+  elseif short == "edit_note_section" or short == "append_to_note_section" then
+    return "writing in the note"
+  elseif short == "read_note" then
+    return "reading the note"
+  elseif short == "ask_user" or short == "permission_prompt" then
+    return "asking you"
+  end
+  return short
+end
+
+local function on_event(idea, ev)
+  if ev.type == "assistant" and ev.message and ev.message.content then
+    for _, item in ipairs(ev.message.content) do
+      if item.type == "tool_use" then
+        idea.activity = describe_tool(item.name, item.input)
+        render(idea)
+      end
+    end
+  elseif ev.type == "result" then
+    idea.result = ev.result
+    idea.result_error = ev.is_error
+  end
+end
+
+local dispatch
+
+local function summary_of(result)
+  local summary
+  for line in (result or ""):gmatch("[^\n]+") do
+    summary = line:match("^%**Result:%**%s*(.-)%s*$") or summary
+  end
+  if not summary then
+    summary = vim.trim((result or ""):match("^[^\n]*") or "")
+    if #summary > 80 then
+      summary = summary:sub(1, 80) .. "…"
+    end
+  end
+  return summary ~= "" and summary or "done"
+end
+
+local function clear_inflight(idea)
+  for _, p in ipairs(idea.inflight) do
+    pcall(api.nvim_buf_del_extmark, idea.buf, ns_prompt, p.mark)
+  end
+  idea.inflight = {}
+end
+
+-- Move the prompts that were sent to the Claude log
+local function log_prompts(idea, summary)
+  local done = {}
+  for _, p in ipairs(idea.inflight) do
+    local first, last = mark_range(idea.buf, ns_prompt, p.mark)
+    if first then
+      table.insert(done, { first = first, last = last, text = p.text })
+    end
+  end
+  clear_inflight(idea)
+  table.sort(done, function(a, b)
+    return a.first > b.first
+  end)
+  for _, p in ipairs(done) do
+    api.nvim_buf_set_lines(idea.buf, p.first, p.last + 1, false, {})
+    squeeze_blank(idea.buf, p.first)
+  end
+  table.sort(done, function(a, b)
+    return a.first < b.first
+  end)
+  local entries = {}
+  for i, p in ipairs(done) do
+    table.insert(
+      entries,
+      string.format("- %s %s%s", os.date("%H:%M", idea.finished), p.text, i == #done and (" → " .. summary) or "")
+    )
+  end
+  if #entries == 0 then
+    return
+  end
+  local sec = idea_section(idea)
+  if not sec then
+    return
+  end
+  if sec.log_row then
+    -- right below the last entry, no blank line between entries
+    local row = sec.last
+    while row > sec.log_row and blank(line_at(idea.buf, row)) do
+      row = row - 1
+    end
+    local insert = row == sec.log_row and { "" } or {}
+    vim.list_extend(insert, entries)
+    local next_line = line_at(idea.buf, row + 1)
+    if next_line ~= nil and not blank(next_line) then
+      table.insert(insert, "")
+    end
+    api.nvim_buf_set_lines(idea.buf, row + 1, row + 1, false, insert)
+  else
+    local new = { log_heading, "" }
+    vim.list_extend(new, entries)
+    insert_after_text(idea.buf, sec.body_first, sec.last, new)
+  end
+end
+
+local function finish(idea, code, stderr)
+  idea.job = nil
+  idea.finished = os.time()
+  idea.activity = nil
+  for _, req in ipairs(idea_requests(idea)) do
+    req.respond(nil, "The run ended")
+    remove_request(req)
+  end
+  local ok = code == 0 and not idea.result_error
+  if idea.stopping then
+    idea.stopping = nil
+    idea.status = "stopped"
+    clear_inflight(idea)
+  elseif ok then
+    idea.status = "done"
+    log_prompts(idea, summary_of(idea.result))
+    vim.notify(idea.result or "Done", vim.log.levels.INFO, { title = "Claude · " .. idea.title })
+  else
+    idea.status = "error"
+    clear_inflight(idea)
+    local msg = idea.result or vim.trim(stderr or "")
+    vim.notify(msg ~= "" and msg or ("claude exited with " .. code), vim.log.levels.ERROR, {
+      title = "Claude failed · " .. idea.title,
+    })
+  end
+  if not focused then
+    unseen = ok and "done" or "error"
+  end
+  render(idea)
+  publish()
+
+  -- @claude lines written while Claude worked go out now, or once I stop typing
+  local sec = ok and idea_section(idea)
+  if sec and #pending_blocks(idea, sec) > 0 then
+    if vim.fn.mode():match("^[iR]") then
+      api.nvim_create_autocmd("InsertLeave", {
+        once = true,
+        callback = function()
+          dispatch(idea)
+        end,
+      })
+    else
+      dispatch(idea)
+    end
+  end
+end
+
+local function tick()
+  local working = false
+  for _, idea in pairs(ideas) do
+    if idea.job then
+      working = true
+      render(idea)
+    end
+  end
+  if not working and ticker then
+    ticker:stop()
+    ticker:close()
+    ticker = nil
+  end
+end
+
+local function claude_env()
+  local env = vim.fn.environ()
+  -- the Claude hooks would paint this Neovim window as a Claude tab
+  env.KITTY_WINDOW_ID, env.KITTY_PID = nil, nil
+  return env
+end
+
+dispatch = function(idea, quiet)
+  if idea.job then
+    if not quiet then
+      vim.notify(idea.title .. ": still working, new @claude lines go out when it finishes", vim.log.levels.INFO, {
+        title = "Claude",
+      })
+    end
+    return
+  end
+  local sec = idea_section(idea)
+  if not sec then
+    return
+  end
+  local blocks = pending_blocks(idea, sec)
+  if #blocks == 0 then
+    vim.notify("No @claude lines under " .. idea.title, vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local exe = vim.fn.exepath("claude")
+  if exe == "" then
+    vim.notify("claude is not in PATH", vim.log.levels.ERROR, { title = "Claude" })
+    return
+  end
+  if vim.fn.isdirectory(idea.cwd) == 0 then
+    vim.notify(idea.title .. ": folder not found: " .. idea.cwd, vim.log.levels.ERROR, { title = "Claude" })
+    return
+  end
+  if not start_server() then
+    return
+  end
+
+  local listed = {}
+  for i, b in ipairs(blocks) do
+    local last_line = line_at(idea.buf, b.last)
+    local mark = api.nvim_buf_set_extmark(idea.buf, ns_prompt, b.first, 0, {
+      end_row = b.last,
+      end_col = #last_line,
+      hl_group = "ClaudeIdeasSent",
+      right_gravity = false,
+      end_right_gravity = true,
+      virt_text = { { " ⇢ sent", "ClaudeIdeasSent" } },
+      virt_text_pos = "eol",
+    })
+    table.insert(idea.inflight, { mark = mark, text = b.text })
+    table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
+  end
+  local prompt = "Pending @claude lines in your section (line numbers of the note right now):\n"
+    .. table.concat(listed, "\n")
+    .. "\n\nCall read_note to see them in place, then do what they ask."
+
+  local mcp = vim.json.encode({
+    mcpServers = {
+      ideas = {
+        command = "python3",
+        args = { bridge },
+        env = { CLAUDE_IDEAS_SOCK = server_path, CLAUDE_IDEAS_IDEA = idea.session },
+      },
+    },
+  })
+  local note_rule = "/" .. idea.note -- //absolute/path in permission rules
+  local cmd = {
+    exe,
+    "-p",
+    prompt,
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--mcp-config",
+    mcp,
+    "--permission-prompt-tool",
+    "mcp__ideas__permission_prompt",
+    "--permission-mode",
+    "auto",
+    "--append-system-prompt",
+    system_prompt(idea),
+    "--allowedTools",
+    "mcp__ideas",
+    "--disallowedTools",
+    "AskUserQuestion",
+    "Read(" .. note_rule .. ")",
+    "Edit(" .. note_rule .. ")",
+    "Write(" .. note_rule .. ")",
+  }
+  -- the session's first run creates it with the id already in the note
+  vim.list_extend(
+    cmd,
+    session_exists(idea.session) and { "--resume", idea.session } or { "--session-id", idea.session }
+  )
+  if idea.model then
+    vim.list_extend(cmd, { "--model", idea.model })
+  end
+
+  idea.started = os.time()
+  idea.status = "working"
+  idea.result, idea.result_error, idea.partial = nil, nil, ""
+  local stderr = {}
+  local ok, job = pcall(vim.system, cmd, {
+    cwd = idea.cwd,
+    env = claude_env(),
+    clear_env = true,
+    text = true,
+    stdout = function(_, data)
+      if not data then
+        return
+      end
+      idea.partial = idea.partial .. data
+      for line in idea.partial:gmatch("([^\n]*)\n") do
+        local good, ev = pcall(vim.json.decode, line)
+        if good and type(ev) == "table" then
+          vim.schedule(function()
+            on_event(idea, ev)
+          end)
+        end
+      end
+      idea.partial = idea.partial:match("([^\n]*)$")
+    end,
+    stderr = function(_, data)
+      if data then
+        table.insert(stderr, data)
+      end
+    end,
+  }, function(obj)
+    vim.schedule(function()
+      finish(idea, obj.code, table.concat(stderr))
+    end)
+  end)
+  if not ok then
+    clear_inflight(idea)
+    idea.status = "error"
+    vim.notify("Could not start claude: " .. tostring(job), vim.log.levels.ERROR, { title = "Claude" })
+    return
+  end
+  idea.job = job
+  render(idea)
+  publish()
+  if not ticker then
+    ticker = vim.uv.new_timer()
+    ticker:start(1000, 1000, vim.schedule_wrap(tick))
+  end
+end
+
+-- ─── summoning ─────────────────────────────────────────────────────────────
+
+local function conceal_meta(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  api.nvim_buf_clear_namespace(buf, ns_meta, 0, -1)
+  for i, line in ipairs(lines_of(buf, 0, -1)) do
+    if line:match(meta_pattern) then
+      api.nvim_buf_set_extmark(buf, ns_meta, i - 1, 0, { conceal_lines = "" })
+    end
+  end
+end
+
+local function idea_for(buf, sec)
+  local session = sec.meta.session
+  local idea = ideas[session]
+  if idea and idea.buf == buf and head_row(idea) == sec.head then
+    idea.title = sec.title
+    return idea
+  end
+  idea = idea or { session = session, inflight = {} }
+  if idea.buf and idea.buf ~= buf then
+    clear_inflight(idea)
+  end
+  idea.buf = buf
+  idea.note = api.nvim_buf_get_name(buf)
+  idea.title = sec.title
+  idea.cwd = vim.fn.expand(sec.meta.cwd or vim.fs.dirname(idea.note))
+  idea.model = sec.meta.model
+  if idea.head_mark then
+    pcall(api.nvim_buf_del_extmark, buf, ns_head, idea.head_mark)
+  end
+  idea.head_mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
+  ideas[session] = idea
+  return idea
+end
+
+local function folders(note)
+  local items = {}
+  local notes_root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
+  table.insert(items, { label = "This note only", path = notes_root })
+  local work = require("config.modules.daily_note").read_work_env_path("WORK_MAIN_DIR")
+  for _, path in ipairs(vim.fn.systemlist({ "zoxide", "query", "-l" })) do
+    local inside_work = work and (path == work or vim.startswith(path, work .. "/"))
+    if path ~= "" and not inside_work and vim.fn.isdirectory(path) == 1 then
+      table.insert(items, { label = vim.fn.fnamemodify(path, ":t"), path = path })
+    end
+  end
+  return items
+end
+
+function M.summon()
+  acknowledge()
+  local buf = api.nvim_get_current_buf()
+  if vim.bo[buf].filetype ~= "markdown" or api.nvim_buf_get_name(buf) == "" then
+    vim.notify("Summon Claude from a heading of a markdown note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local sec = section_at_cursor(buf)
+  if not sec or skip_titles[sec.title] then
+    vim.notify("Put the cursor under an idea's H2 (not Daily Note)", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  if sec.meta and sec.meta.session then
+    dispatch(idea_for(buf, sec))
+    return
+  end
+  if #prompt_blocks(buf, sec) == 0 then
+    vim.notify("Write an @claude: line under this heading first", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  -- the heading can move while the picker is open
+  local mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
+  vim.ui.select(folders(api.nvim_buf_get_name(buf)), {
+    prompt = 'Where does "' .. sec.title .. '" work?',
+    format_item = function(item)
+      return item.label == "This note only" and item.label
+        or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))
+    end,
+  }, function(choice)
+    local row = api.nvim_buf_get_extmark_by_id(buf, ns_head, mark, {})[1]
+    api.nvim_buf_del_extmark(buf, ns_head, mark)
+    if not choice or not row then
+      return
+    end
+    local session = vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")
+    local line = string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~"))
+    api.nvim_buf_set_lines(buf, row + 1, row + 1, false, { line })
+    conceal_meta(buf)
+    local fresh = section(buf, row)
+    if fresh and fresh.meta then
+      dispatch(idea_for(buf, fresh))
+    end
+  end)
+end
+
+function M.stop()
+  local sec = section_at_cursor(api.nvim_get_current_buf())
+  local idea = sec and sec.meta and ideas[sec.meta.session]
+  if not idea or not idea.job then
+    vim.notify("No Claude working under this heading", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  idea.stopping = true
+  idea.job:kill(15)
+end
+
+function M.setup()
+  for name, link in pairs({
+    ClaudeIdeasWorking = "DiagnosticInfo",
+    ClaudeIdeasQuestion = "DiagnosticError",
+    ClaudeIdeasDone = "DiagnosticOk",
+    ClaudeIdeasError = "DiagnosticError",
+    ClaudeIdeasSent = "Comment",
+  }) do
+    api.nvim_set_hl(0, name, { link = link, default = true })
+  end
+
+  local group = api.nvim_create_augroup("claude_ideas", { clear = true })
+  local pending = {}
+  api.nvim_create_autocmd({ "BufWinEnter", "TextChanged", "InsertLeave" }, {
+    group = group,
+    pattern = "*.md",
+    callback = function(ev)
+      if pending[ev.buf] then
+        return
+      end
+      pending[ev.buf] = true
+      vim.defer_fn(function()
+        pending[ev.buf] = nil
+        conceal_meta(ev.buf)
+      end, 200)
+    end,
+  })
+  api.nvim_create_autocmd("FocusGained", {
+    group = group,
+    callback = function()
+      focused = true
+      vim.defer_fn(function()
+        if focused then
+          acknowledge()
+        end
+      end, 2000)
+    end,
+  })
+  api.nvim_create_autocmd("FocusLost", {
+    group = group,
+    callback = function()
+      focused = false
+    end,
+  })
+  api.nvim_create_autocmd("VimLeavePre", {
+    group = group,
+    callback = function()
+      for _, idea in pairs(ideas) do
+        if idea.job then
+          idea.job:kill(15)
+        end
+      end
+      requests, unseen = {}, nil
+      for _, idea in pairs(ideas) do
+        idea.job = nil
+      end
+      publish()
+      if server then
+        server:close()
+        pcall(vim.uv.fs_unlink, server_path)
+      end
+    end,
+  })
+end
+
+-- for tests
+M._section = section
+M._section_at_cursor = section_at_cursor
+M._prompt_blocks = prompt_blocks
+M._handlers = handlers
+M._ideas = ideas
+M._requests = requests
+M._log_prompts = log_prompts
+M._idea_for = idea_for
+
+return M

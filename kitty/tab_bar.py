@@ -22,6 +22,9 @@ from kitty.tab_bar import (
 # Claude Code and OpenCode status dots, read from the user vars that
 # claude/hooks/sketchybar-status.sh and opencode/plugins/sketchybar-status.ts
 # set on their kitty window, the same ones the SketchyBar opencode item shows.
+# neobean's claude_ideas.lua sets claude_ideas_* on Neovim's window for the
+# Claude runs it starts from the daily note (its own prefix, so
+# watchers/claude_attention.py doesn't treat Neovim as a Claude window).
 # Colors are palette slots so they follow the active colorscheme and match
 # SketchyBar, red is linkarzu_color11, green 02 and blue 03
 # The most urgent state across the tab's windows wins, with a count when more
@@ -33,17 +36,18 @@ agent_states = (
     ("done", "●", "color2"),
     ("working", "◐", "color6"),
 )
+agent_prefixes = ("claude", "opencode", "claude_ideas")
 
 
 def agent_state(user_vars: dict[str, str]) -> str:
-    for prefix in ("claude", "opencode"):
+    for prefix in agent_prefixes:
         waiting = user_vars.get(f"{prefix}_waiting", "0") not in ("", "0")
         reason = user_vars.get(f"{prefix}_reason", "none")
         if waiting and reason in ("permission", "question"):
             return "needs_you"
         if waiting and reason in ("error", "done"):
             return reason
-    for prefix in ("claude", "opencode"):
+    for prefix in agent_prefixes:
         if user_vars.get(f"{prefix}_busy", "0") not in ("", "0"):
             return "working"
     return ""

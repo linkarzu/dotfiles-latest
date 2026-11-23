@@ -36,6 +36,9 @@ local function read_work_env_path(name)
   return normalize_path(output[1])
 end
 
+-- claude_ideas.lua hides the work folders from its folder picker
+M.read_work_env_path = read_work_env_path
+
 local function is_inside_path(path, root)
   local normalized_path = normalize_path(path)
   local normalized_root = normalize_path(root)

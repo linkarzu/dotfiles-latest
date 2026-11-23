@@ -1238,12 +1238,17 @@ local function conversations(path)
   return items
 end
 
+-- Typing only filters, matches keep the list's order (most used folders,
+-- newest conversations), like fzf --no-sort in the ctrl+cmd+f7 zoxide picker
+local keep_order = { sort = { fields = { "idx" } } }
+
 -- New conversation, or continue one of the folder's recent conversations
 local function pick_conversation(path, title, done)
   local items = { { label = "New conversation" } }
   vim.list_extend(items, conversations(path))
   vim.ui.select(items, {
     prompt = 'Which conversation does "' .. title .. '" continue?',
+    snacks = keep_order,
     format_item = function(item)
       if item.label then
         return item.label
@@ -1288,6 +1293,7 @@ function M.summon()
   local mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
   vim.ui.select(folders(api.nvim_buf_get_name(buf)), {
     prompt = 'Where does "' .. sec.title .. '" work?',
+    snacks = keep_order,
     format_item = function(item)
       return item.label == "This note only" and item.label
         or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))
@@ -1297,6 +1303,8 @@ function M.summon()
       api.nvim_buf_del_extmark(buf, ns_head, mark)
       return
     end
+    -- folders picked for ideas climb in zoxide, like the kitty zoxide picker
+    pcall(vim.system, { "zoxide", "add", "--", choice.path })
     -- the first picker has to close before the next one opens
     vim.schedule(function()
       pick_conversation(choice.path, sec.title, function(session)

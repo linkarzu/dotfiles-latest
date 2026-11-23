@@ -1208,6 +1208,30 @@ local function first_prompt(file)
   end
 end
 
+-- A session's name: the one I gave with /rename (customTitle) wins over the
+-- one Claude Code generates (aiTitle). The transcript repeats them every turn
+-- and the last one is current, so only its end is read (transcripts get big)
+local function session_title(file)
+  local fd = vim.uv.fs_open(file, "r", 438)
+  if not fd then
+    return nil
+  end
+  local size = vim.uv.fs_fstat(fd).size
+  local tail_bytes = math.min(size, 262144)
+  local data = vim.uv.fs_read(fd, tail_bytes, size - tail_bytes) or ""
+  vim.uv.fs_close(fd)
+  local titles = {}
+  for kind, json in data:gmatch('"(%a+Title)":("[^"\\]*")') do
+    titles[kind] = json
+  end
+  for _, kind in ipairs({ "customTitle", "aiTitle" }) do
+    local ok, title = pcall(vim.json.decode, titles[kind] or "")
+    if ok and type(title) == "string" and title ~= "" then
+      return title
+    end
+  end
+end
+
 -- Recent Claude conversations of a folder, newest first, without the runs
 -- that ideas started (they begin with "Pending @claude lines")
 local function conversations(path)
@@ -1229,11 +1253,15 @@ local function conversations(path)
     local prompt = first_prompt(f.file)
     if prompt and not prompt:match("^Pending @claude lines") then
       local session = vim.fn.fnamemodify(f.file, ":t:r")
-      table.insert(items, { session = session, mtime = f.mtime, prompt = prompt, open = open[session] })
+      table.insert(items, { session = session, file = f.file, mtime = f.mtime, prompt = prompt, open = open[session] })
       if #items >= 20 then
         break
       end
     end
+  end
+
+  for _, item in ipairs(items) do
+    item.title = session_title(item.file)
   end
   return items
 end
@@ -1253,12 +1281,13 @@ local function pick_conversation(path, title, done)
       if item.label then
         return item.label
       end
-      local prompt = #item.prompt > 90 and item.prompt:sub(1, 90) .. "…" or item.prompt
+      -- the name first, the first message after it as a hint (both searchable)
+      local prompt = #item.prompt > 60 and item.prompt:sub(1, 60) .. "…" or item.prompt
       return string.format(
         "%s%s  %s",
         os.date("%m-%d %H:%M", item.mtime),
         item.open and " (open in a tab)" or "",
-        prompt
+        item.title and (item.title .. "  ·  " .. prompt) or prompt
       )
     end,
   }, function(choice)
@@ -1411,6 +1440,7 @@ M._requests = requests
 M._log_prompts = log_prompts
 M._idea_for = idea_for
 M._conversations = conversations
+M._session_title = session_title
 M._open_sessions = open_sessions
 
 return M

@@ -12,8 +12,9 @@
 --   <!-- claude session=3f2a... cwd=~/github/notes -->
 --   @claude: write the first draft covering tables and loops
 --
--- - "@claude:" lines (or the shorter "@cl;") are the prompts (a prompt runs
---   until a blank line). A
+-- - "@claude:" lines (or the shorter "@cl;", also as a list item "- @cl; ...")
+--   are the prompts (a prompt runs until a blank line, or the next list item
+--   for one in a list). A
 --   summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
@@ -149,16 +150,31 @@ local function section_at_cursor(buf)
   return section(buf, head.row)
 end
 
--- A prompt line starts with "@claude:" or the shorter "@cl;"
+-- A prompt starts with "@claude:" or the shorter "@cl;", at the start of a
+-- line or of a list item: "- @cl; ...", "1. @cl; ...", "- [ ] @cl; ..."
 local prompt_markers = { "^@claude:%s*", "^@cl;%s*" }
 
-local function is_prompt(line)
+-- For a prompt line: its text after the marker, and how deep its wrapped
+-- lines must be indented (deeper than a list item's "-", so the next item
+-- isn't part of it). nil for any other line
+local function parse_prompt(line)
+  local indent, rest = line:match("^(%s*)(.-)$")
+  local need = #indent
+  local item = rest:match("^[-*+]%s+(.*)$") or rest:match("^%d+[.)]%s+(.*)$")
+  if item then
+    rest = item:gsub("^%[.%]%s+", "")
+    need = #indent + 1
+  end
   for _, marker in ipairs(prompt_markers) do
-    if line:match(marker) then
-      return true
+    local _, e = rest:find(marker)
+    if e then
+      return rest:sub(e + 1), need
     end
   end
-  return false
+end
+
+local function is_prompt(line)
+  return parse_prompt(line) ~= nil
 end
 
 -- prompts in the body: { first, last, text }
@@ -167,16 +183,18 @@ local function prompt_blocks(buf, sec)
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
   local i = 1
   while i <= #lines do
-    if is_prompt(lines[i]) then
-      local first = i
-      while i < #lines and not blank(lines[i + 1]) and not is_prompt(lines[i + 1]) and not lines[i + 1]:match("^#") do
+    local text, need = parse_prompt(lines[i])
+    if text then
+      local first, parts = i, { text }
+      while i < #lines do
+        local next_line = lines[i + 1]
+        if blank(next_line) or is_prompt(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
+          break
+        end
         i = i + 1
+        table.insert(parts, next_line)
       end
-      local text = table.concat(lines, " ", first, i)
-      for _, marker in ipairs(prompt_markers) do
-        text = text:gsub(marker, "")
-      end
-      text = text:gsub("%s+", " ")
+      text = table.concat(parts, " "):gsub("%s+", " ")
       table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = vim.trim(text) })
     end
     i = i + 1
@@ -903,8 +921,9 @@ local function system_prompt(idea)
       idea.title,
       idea.note
     ),
-    'The user writes instructions there as lines starting with "@claude:" or "@cl;" (both are @claude lines);'
-      .. " each run lists the ones to do now."
+    'The user writes instructions there as lines starting with "@claude:" or "@cl;", also as a list item'
+      .. ' like "- @cl; ..." (all of these are @claude lines). Each run lists the ones to do now,'
+      .. " where one sits in the note is part of what it's about."
       .. " Do only those: other @claude lines you see are still being written and come in a later run.",
     "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."

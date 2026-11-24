@@ -12,7 +12,8 @@
 --   <!-- claude session=3f2a... cwd=~/github/notes -->
 --   @claude: write the first draft covering tables and loops
 --
--- - "@claude:" lines are the prompts (a prompt runs until a blank line). A
+-- - "@claude:" lines (or the shorter "@cl;") are the prompts (a prompt runs
+--   until a blank line). A
 --   summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
@@ -148,23 +149,34 @@ local function section_at_cursor(buf)
   return section(buf, head.row)
 end
 
--- "@claude:" prompts in the body: { first, last, text }
+-- A prompt line starts with "@claude:" or the shorter "@cl;"
+local prompt_markers = { "^@claude:%s*", "^@cl;%s*" }
+
+local function is_prompt(line)
+  for _, marker in ipairs(prompt_markers) do
+    if line:match(marker) then
+      return true
+    end
+  end
+  return false
+end
+
+-- prompts in the body: { first, last, text }
 local function prompt_blocks(buf, sec)
   local blocks = {}
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
   local i = 1
   while i <= #lines do
-    if lines[i]:match("^@claude:") then
+    if is_prompt(lines[i]) then
       local first = i
-      while
-        i < #lines
-        and not blank(lines[i + 1])
-        and not lines[i + 1]:match("^@claude:")
-        and not lines[i + 1]:match("^#")
-      do
+      while i < #lines and not blank(lines[i + 1]) and not is_prompt(lines[i + 1]) and not lines[i + 1]:match("^#") do
         i = i + 1
       end
-      local text = table.concat(lines, " ", first, i):gsub("^@claude:%s*", ""):gsub("%s+", " ")
+      local text = table.concat(lines, " ", first, i)
+      for _, marker in ipairs(prompt_markers) do
+        text = text:gsub(marker, "")
+      end
+      text = text:gsub("%s+", " ")
       table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = vim.trim(text) })
     end
     i = i + 1
@@ -763,7 +775,7 @@ function handlers.edit(idea, params)
   local old, new = params.old_string or "", params.new_string or ""
   assert(old ~= "", "old_string is empty, use append_to_note_section to add text")
   for line in (old .. "\n"):gmatch("(.-)\n") do
-    assert(not line:match("^@claude:"), "old_string includes an @claude line, edit around it")
+    assert(not is_prompt(line), "old_string includes an @claude line, edit around it")
   end
   local sec = assert(idea_section(idea), "Your heading is gone from the note")
   local lines = lines_of(idea.buf, sec.body_first, sec.body_last + 1)
@@ -891,12 +903,13 @@ local function system_prompt(idea)
       idea.title,
       idea.note
     ),
-    'The user writes instructions there as lines starting with "@claude:"; each run lists the ones to do now.'
+    'The user writes instructions there as lines starting with "@claude:" or "@cl;" (both are @claude lines);'
+      .. " each run lists the ones to do now."
       .. " Do only those: other @claude lines you see are still being written and come in a later run.",
     "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
       .. " Only change your own section: never the hidden '<!-- claude ... -->' line,"
-      .. " the '### Claude log', or any '@claude:' line (Neovim moves them to the log when you finish)."
+      .. " the '### Claude log', or any @claude line (Neovim moves them to the log when you finish)."
       .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading.",
     "- Your work folder is "
       .. idea.cwd
@@ -1444,7 +1457,7 @@ function M.summon()
     return
   end
   if #prompt_blocks(buf, sec) == 0 then
-    vim.notify("Write an @claude: line under this heading first", vim.log.levels.WARN, { title = "Claude" })
+    vim.notify("Write an @cl; line under this heading first", vim.log.levels.WARN, { title = "Claude" })
     return
   end
   -- the heading can move while the picker is open

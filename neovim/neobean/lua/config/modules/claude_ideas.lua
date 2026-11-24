@@ -20,9 +20,14 @@
 --   can keep typing elsewhere in the note. It never writes the note on disk
 -- - Finished prompts move to a "### Claude log" at the end of the section
 -- - Status shows after the heading, the treesitter-context header copies it
--- - Questions and permission requests wait for <leader>aq (a box opens from
---   anywhere, the cursor doesn't move). The kitty tab shows the same dots as
---   Claude tabs, through the claude_ideas_* user vars that kitty/tab_bar.py reads
+-- - Questions, permission requests and Claude's answer when it finishes open
+--   in a box by themselves (the cursor doesn't move), once I'm in normal mode
+--   and no other box or picker is open. q leaves a question for <leader>aq,
+--   <leader>ar shows the last answer again. The kitty tab shows the same dots
+--   as Claude tabs, through the claude_ideas_* user vars that kitty/tab_bar.py
+--   reads
+-- - Claude can rename its own heading when I ask it to (the hidden line and
+--   the head extmark keep the idea attached)
 
 local M = {}
 
@@ -47,6 +52,11 @@ local server, server_path
 local ticker
 local focused = true
 local unseen -- "done" or "error" finished while kitty showed another window
+-- the answer box or text box on screen, only one at a time
+local box_win
+-- boxes waiting to open by themselves, oldest first: { req = } or { idea = }
+local queue = {}
+local show_next
 
 -- ─── note structure ────────────────────────────────────────────────────────
 
@@ -298,6 +308,24 @@ local function wrap(text, width, indent)
   return out
 end
 
+-- A rounded box centered over the whole editor
+local function open_box(buf, width, height, title, footer)
+  box_win = api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = math.max(1, math.min(height, vim.o.lines - 6)),
+    row = math.max(1, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = " " .. title .. " ",
+    title_pos = "left",
+    footer = footer,
+    footer_pos = "right",
+  })
+  return box_win
+end
+
 -- A box with a text and options, opened over the whole editor
 -- o = { title, text, options = { { label, description } }, multi, custom,
 -- on_goto }; done(nil) when closed for later, { label } / { labels } /
@@ -343,19 +371,7 @@ local function choose(o, done)
   if o.on_goto then
     footer = footer:gsub(" $", " · g heading ")
   end
-  local win = api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = math.min(height, vim.o.lines - 6),
-    row = math.max(1, math.floor((vim.o.lines - height) / 2) - 1),
-    col = math.floor((vim.o.columns - width) / 2),
-    style = "minimal",
-    border = "rounded",
-    title = " " .. o.title .. " ",
-    title_pos = "left",
-    footer = footer,
-    footer_pos = "right",
-  })
+  local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
 
@@ -440,6 +456,42 @@ local function choose(o, done)
     end)
   end
   move(1)
+end
+
+-- A box that shows a Markdown text, scrolls like a normal buffer
+-- o = { title, text, on_goto }
+local function show_text(o)
+  local width = math.min(100, vim.o.columns - 8)
+  local lines = vim.split(o.text, "\n", { plain = true })
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].modifiable = false
+  -- rows the text takes once wrapped
+  local height = 0
+  for _, l in ipairs(lines) do
+    height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width))
+  end
+  -- gh, a plain g would block gg
+  local footer = o.on_goto and " q close · gh heading " or " q close "
+  local win = open_box(buf, width, height, o.title, footer)
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  local function close()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  for _, lhs in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true })
+  end
+  if o.on_goto then
+    vim.keymap.set("n", "gh", function()
+      close()
+      o.on_goto()
+    end, { buffer = buf, nowait = true })
+  end
 end
 
 -- ─── requests from Claude ──────────────────────────────────────────────────
@@ -573,6 +625,70 @@ function M.answer()
   end
 end
 
+local function show_result(idea)
+  local last = idea.last
+  show_text({
+    title = string.format("%s · %s %s", idea.title, last.failed and "failed" or "done", os.date("%H:%M", last.at)),
+    text = last.text,
+    on_goto = function()
+      goto_idea(idea)
+    end,
+  })
+end
+
+-- A box opens by itself only in plain normal mode with no other box, picker
+-- or input focused, so it never lands in the middle of typing
+local function can_show()
+  if box_win and api.nvim_win_is_valid(box_win) then
+    return false
+  end
+  local mode = api.nvim_get_mode()
+  return mode.mode == "n" and not mode.blocking and api.nvim_win_get_config(0).relative == ""
+end
+
+show_next = function()
+  while #queue > 0 and can_show() do
+    local item = table.remove(queue, 1)
+    if item.req then
+      -- skip one already answered with <leader>aq or ended with its run
+      if vim.tbl_contains(requests, item.req) then
+        open_request(item.req)
+      end
+    else
+      show_result(item.idea)
+    end
+  end
+end
+
+local function enqueue(item)
+  table.insert(queue, item)
+  show_next()
+end
+
+-- Claude's last answer again, for the idea under the cursor or the newest one
+function M.result()
+  acknowledge()
+  local buf = api.nvim_get_current_buf()
+  local sec = vim.bo[buf].filetype == "markdown" and section_at_cursor(buf)
+  local pick
+  for _, idea in pairs(ideas) do
+    if idea.last then
+      if sec and idea.buf == buf and head_row(idea) == sec.head then
+        pick = idea
+        break
+      end
+      if not pick or idea.last.at > pick.last.at then
+        pick = idea
+      end
+    end
+  end
+  if pick then
+    show_result(pick)
+  else
+    vim.notify("No Claude answer yet", vim.log.levels.INFO, { title = "Claude" })
+  end
+end
+
 -- ─── note edits from Claude ────────────────────────────────────────────────
 
 local function numbered(buf, first, last)
@@ -679,6 +795,22 @@ function handlers.append(idea, params)
   return "Added to the note"
 end
 
+-- Only the text after "## " changes, so the head extmark stays on the line
+function handlers.rename(idea, params)
+  local title = vim.trim(params.title or ""):gsub("^#+%s*", "")
+  assert(title ~= "" and not title:find("\n"), "title must be one line of text")
+  assert(not skip_titles[title], '"' .. title .. '" is reserved')
+  local sec = assert(idea_section(idea), "Your heading is gone from the note")
+  for _, h in ipairs(headings(idea.buf)) do
+    assert(h.row == sec.head or h.title ~= title, "Another heading in the note is already called " .. title)
+  end
+  local line = line_at(idea.buf, sec.head)
+  api.nvim_buf_set_text(idea.buf, sec.head, #line:match("^##%s+"), sec.head, #line, { title })
+  idea.title = title
+  render(idea)
+  return "Renamed the heading to: ## " .. title
+end
+
 local function on_request(client, line)
   local function respond(result, err)
     if client:is_closing() then
@@ -698,11 +830,7 @@ local function on_request(client, line)
     table.insert(requests, entry)
     render(idea)
     publish()
-    vim.notify(
-      string.format("%s: %s waiting (<leader>aq)", idea.title, req.method == "ask" and "question" or "permission"),
-      vim.log.levels.WARN,
-      { title = "Claude" }
-    )
+    enqueue({ req = entry })
     return
   end
   local handler = handlers[req.method]
@@ -767,8 +895,9 @@ local function system_prompt(idea)
       .. " Do only those: other @claude lines you see are still being written and come in a later run.",
     "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
-      .. " Only change your own section: never its heading, the hidden '<!-- claude ... -->' line,"
-      .. " the '### Claude log', or any '@claude:' line (Neovim moves them to the log when you finish).",
+      .. " Only change your own section: never the hidden '<!-- claude ... -->' line,"
+      .. " the '### Claude log', or any '@claude:' line (Neovim moves them to the log when you finish)."
+      .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading.",
     "- Your work folder is "
       .. idea.cwd
       .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
@@ -926,14 +1055,14 @@ local function finish(idea, code, stderr)
   elseif ok then
     idea.status = "done"
     log_prompts(idea, summary_of(idea.result))
-    vim.notify(idea.result or "Done", vim.log.levels.INFO, { title = "Claude · " .. idea.title })
+    idea.last = { text = idea.result or "Done", at = idea.finished }
+    enqueue({ idea = idea })
   else
     idea.status = "error"
     clear_inflight(idea)
     local msg = idea.result or vim.trim(stderr or "")
-    vim.notify(msg ~= "" and msg or ("claude exited with " .. code), vim.log.levels.ERROR, {
-      title = "Claude failed · " .. idea.title,
-    })
+    idea.last = { text = msg ~= "" and msg or ("claude exited with " .. code), at = idea.finished, failed = true }
+    enqueue({ idea = idea })
   end
   if not focused then
     unseen = ok and "done" or "error"
@@ -1403,6 +1532,16 @@ function M.setup()
       end, 2000)
     end,
   })
+  -- boxes that couldn't open yet try again once I'm back in normal mode or a
+  -- box, picker or input closes (scheduled, WinClosed runs before the close)
+  api.nvim_create_autocmd({ "ModeChanged", "WinClosed", "FocusGained" }, {
+    group = group,
+    callback = function()
+      if #queue > 0 then
+        vim.schedule(show_next)
+      end
+    end,
+  })
   api.nvim_create_autocmd("FocusLost", {
     group = group,
     callback = function()
@@ -1417,7 +1556,7 @@ function M.setup()
           idea.job:kill(15)
         end
       end
-      requests, unseen = {}, nil
+      requests, unseen, queue = {}, nil, {}
       for _, idea in pairs(ideas) do
         idea.job = nil
       end
@@ -1442,5 +1581,13 @@ M._idea_for = idea_for
 M._conversations = conversations
 M._session_title = session_title
 M._open_sessions = open_sessions
+M._queue = function()
+  return queue
+end
+M._finish = finish
+M._start_server = function()
+  start_server()
+  return server_path
+end
 
 return M

@@ -11,8 +11,9 @@ these tools:
 - ask_user: questions shown as boxes in Neovim (AskUserQuestion is disabled,
   print mode has nobody to answer it)
 - permission_prompt: the --permission-prompt-tool, Allow/Deny boxes
-- read_note / edit_note_section / append_to_note_section: the note is edited in
-  the Neovim buffer, not on disk, so the user can keep typing in it
+- read_note / edit_note_section / append_to_note_section /
+  rename_section_heading: the note is edited in the Neovim buffer, not on
+  disk, so the user can keep typing in it
 
 Each call is one JSON line to the Unix socket in CLAUDE_IDEAS_SOCK, answered
 by one JSON line. Questions and permissions wait until the user answers.
@@ -113,6 +114,18 @@ TOOLS = [
             "required": ["text"],
         },
     },
+    {
+        "name": "rename_section_heading",
+        "description": (
+            "Rename your section's H2 heading, only when the user asks for it. "
+            "title is the new heading text, without the '## '."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        },
+    },
 ]
 
 
@@ -158,6 +171,8 @@ def call_tool(name, args):
         return ask_neovim("edit", args)
     if name == "append_to_note_section":
         return ask_neovim("append", {"text": args.get("text", "")})
+    if name == "rename_section_heading":
+        return ask_neovim("rename", {"title": args.get("title", "")})
     raise RuntimeError(f"Unknown tool: {name}")
 
 

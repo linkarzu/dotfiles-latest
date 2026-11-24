@@ -2328,7 +2328,6 @@ wk.add({
   {
     mode = { "n" },
     { "<leader>t", group = "[P]todo" },
-    { "<leader>a", group = "[P]Claude ideas" },
   },
   {
     mode = { "n", "v" },
@@ -2342,11 +2341,18 @@ wk.add({
 })
 
 -- Summon Claude from an H2 of the daily note, see config/modules/claude_ideas.lua
-local claude_ideas = require("config.modules.claude_ideas")
-claude_ideas.setup()
-vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Claude: send this idea's @claude lines" })
-vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Claude: answer waiting question" })
-vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Claude: stop this idea" })
+-- Still being tested, so it only loads on a machine that has the switch file
+-- ~/github/dotfiles-private/neovim/claude-ideas-on (empty is fine), delete
+-- that file to turn it off
+if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-on")) then
+  wk.add({ { "<leader>a", group = "[P]Claude ideas" } })
+  local claude_ideas = require("config.modules.claude_ideas")
+  claude_ideas.setup()
+  vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Claude: send this idea's @claude lines" })
+  vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Claude: answer waiting question" })
+  vim.keymap.set("n", "<leader>ar", claude_ideas.result, { desc = "[P]Claude: show the last answer again" })
+  vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Claude: stop this idea" })
+end
 
 -- Alternative solution proposed by @cashplease-s9m in my video
 -- My complete Neovim markdown setup and workflow in 2025

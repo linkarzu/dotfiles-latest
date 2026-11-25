@@ -1064,12 +1064,84 @@ end
 
 local new_title = "New idea"
 
+-- A placeholder heading no other heading of the note has
+local function unique_new_title(buf)
+  local taken = {}
+  for _, h in ipairs(headings(buf)) do
+    taken[h.title] = true
+  end
+  local title, n = new_title, 1
+  while taken[title] do
+    n = n + 1
+    title = new_title .. " " .. n
+  end
+  return title
+end
+
+-- Copies of the images a prompt shows, in one folder Claude may read
+-- (--add-dir), AVIF and HEIC converted to PNG since Claude doesn't read those
+local image_dir = vim.fn.stdpath("cache") .. "/claude-ideas-images"
+
+local function readable_image(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat then
+    return nil
+  end
+  vim.fn.mkdir(image_dir, "p")
+  local name = vim.fn.fnamemodify(path, ":t:r") .. "-" .. stat.mtime.sec
+  local ext = vim.fn.fnamemodify(path, ":e"):lower()
+  local convert = ext == "avif" or ext == "heic" or ext == "heif"
+  local out = string.format("%s/%s.%s", image_dir, name, convert and "png" or ext)
+  if not vim.uv.fs_stat(out) then
+    if convert then
+      vim.fn.system({ "sips", "-s", "format", "png", path, "--out", out })
+      if vim.v.shell_error ~= 0 then
+        return nil
+      end
+    elseif not vim.uv.fs_copyfile(path, out) then
+      return nil
+    end
+  end
+  return out
+end
+
+-- The images linked in lines, ![alt](path) or ![[path]], paths relative to
+-- the note; at most 5
+local function prompt_images(note, lines)
+  local dir, out, seen = vim.fs.dirname(note), {}, {}
+  local function add(target)
+    target = vim.trim(target):gsub("^<(.*)>$", "%1")
+    if #out >= 5 or target:match("^%a+://") then
+      return
+    end
+    local path = target:match("^[/~]") and vim.fn.expand(target) or (dir .. "/" .. target)
+    path = vim.fs.normalize(path)
+    if not seen[path] then
+      seen[path] = true
+      local image = readable_image(path)
+      if image then
+        table.insert(out, image)
+      end
+    end
+  end
+  for _, line in ipairs(lines) do
+    for target in line:gmatch("!%[[^%]]*%]%(([^)]+)%)") do
+      add(target)
+    end
+    for target in line:gmatch("!%[%[([^%]|]+)") do
+      add(target)
+    end
+  end
+  return out
+end
+
 local function system_prompt(idea)
   local naming = ""
   if vim.startswith(idea.title, new_title) then
     naming = "\n- Your heading is a placeholder. Before anything else, rename it with"
       .. " mcp__ideas__rename_section_heading to a short title the user can search for later:"
-      .. " 3 to 8 words, the subject first, the words they would search for, no date, not 'New idea'."
+      .. " 5 to 10 words, descriptive enough to recognize later, the subject first,"
+      .. " the words they would search for, no date, not 'New idea'."
   end
   return table.concat({
     string.format(
@@ -1095,8 +1167,11 @@ local function system_prompt(idea)
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
+    "- Text and images right under an @claude line, until the next @claude line or heading, are often the rest"
+      .. " of that request: read them in place with read_note. Images listed with a prompt were copied where"
+      .. " you can read them: look at them with Read.",
     "- Match the Markdown style of the user's note.",
-    '- End your final message with one line: "Result: <what you did, at most 12 words>".',
+    '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
   }, "\n")
 end
 
@@ -1341,7 +1416,7 @@ dispatch = function(idea, quiet)
   -- the note as it was before this run, for <leader>ad
   idea.snapshot = { lines = lines_of(idea.buf, 0, -1), at = os.time() }
 
-  local listed = {}
+  local listed, with_images = {}, false
   for i, b in ipairs(blocks) do
     local last_line = line_at(idea.buf, b.last)
     local mark = api.nvim_buf_set_extmark(idea.buf, ns_prompt, b.first, 0, {
@@ -1355,6 +1430,19 @@ dispatch = function(idea, quiet)
     })
     table.insert(idea.inflight, { mark = mark, text = b.text })
     table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
+    -- the images in it and in the text under it, up to the next prompt or heading
+    local last = blocks[i + 1] and blocks[i + 1].first - 1 or sec.body_last
+    for row = b.last + 1, last do
+      if line_at(idea.buf, row):match("^#") then
+        last = row - 1
+        break
+      end
+    end
+    local images = prompt_images(idea.note, lines_of(idea.buf, b.first, last + 1))
+    if #images > 0 then
+      with_images = true
+      table.insert(listed, "   Images: " .. table.concat(images, ", "))
+    end
   end
   local prompt = "Pending @claude lines in your section (line numbers of the note right now):\n"
     .. table.concat(listed, "\n")
@@ -1400,6 +1488,9 @@ dispatch = function(idea, quiet)
   )
   if idea.model then
     vim.list_extend(cmd, { "--model", idea.model })
+  end
+  if with_images then
+    vim.list_extend(cmd, { "--add-dir", image_dir })
   end
 
   idea.started = os.time()
@@ -1701,15 +1792,7 @@ local function new_idea(buf, block)
     api.nvim_buf_set_lines(buf, first, last + 1, false, {})
     squeeze_blank(buf, first)
     -- a placeholder no other heading has, Claude renames it
-    local taken = {}
-    for _, h in ipairs(headings(buf)) do
-      taken[h.title] = true
-    end
-    local title, n = new_title, 1
-    while taken[title] do
-      n = n + 1
-      title = new_title .. " " .. n
-    end
+    local title = unique_new_title(buf)
     local session = vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")
     -- after the last line with text, one blank line before the heading
     local row = api.nvim_buf_line_count(buf) - 1
@@ -1773,8 +1856,15 @@ function M.summon()
     -- folders picked for ideas climb in zoxide, like the kitty zoxide picker
     pcall(vim.system, { "zoxide", "add", "--", choice.path })
     -- the first picker has to close before the next one opens
+    -- a new idea (;newcl) is always a new conversation, no second picker
+    local pick = pick_conversation
+    if vim.startswith(sec.title, new_title) then
+      pick = function(_, _, done)
+        done((vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")))
+      end
+    end
     vim.schedule(function()
-      pick_conversation(choice.path, sec.title, function(session)
+      pick(choice.path, sec.title, function(session)
         local row = api.nvim_buf_get_extmark_by_id(buf, ns_head, mark, {})[1]
         api.nvim_buf_del_extmark(buf, ns_head, mark)
         if not session or not row then
@@ -2491,6 +2581,90 @@ function M.changes()
   )
 end
 
+-- ;newcl: a new idea at the end of the note, the cursor after its "@cl; "
+-- to write the request (text, images, anything); <leader>aa then asks for
+-- its folder and Claude names the heading
+local last_new_section = 0
+function M.new_section()
+  local buf = api.nvim_get_current_buf()
+  -- a snippet's function can run twice, one heading per ;newcl
+  if vim.bo[buf].filetype ~= "markdown" or vim.uv.now() - last_new_section < 1000 then
+    return
+  end
+  last_new_section = vim.uv.now()
+  -- the line ;newcl was typed on goes when nothing else is on it
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  if blank(line_at(buf, row)) then
+    api.nvim_buf_set_lines(buf, row, row + 1, false, {})
+    squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
+  end
+  local last = api.nvim_buf_line_count(buf) - 1
+  while last > 0 and blank(line_at(buf, last)) do
+    last = last - 1
+  end
+  api.nvim_buf_set_lines(buf, last + 1, -1, false, { "", "## " .. unique_new_title(buf), "", "@cl; " })
+  api.nvim_win_set_cursor(0, { last + 5, 5 })
+  if api.nvim_get_mode().mode ~= "i" then
+    vim.cmd("startinsert!")
+  end
+end
+
+-- <leader>at: every @cl;, @claude: and @newcl; line not sent yet in the
+-- notes under the cwd, newest files first, like <leader>tt for tasks. Sent
+-- ones move to a Claude log without their marker, so they never show
+function M.pending()
+  local mtimes = {}
+  Snacks.picker.grep({
+    prompt = " ",
+    search = [[^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[.\]\s+)?(?:@cl;|@claude:|@newcl;)]],
+    regex = true,
+    live = false,
+    dirs = { vim.fn.getcwd() },
+    glob = "*.md",
+    args = { "--no-ignore" },
+    sort = { fields = { "mtime:desc", "file", "lnum" } },
+    finder = "grep",
+    format = "file",
+    transform = function(item)
+      local path = type(item.cwd) == "string" and (item.cwd .. "/" .. item.file) or item.file
+      if type(path) == "string" and not mtimes[path] then
+        local stat = vim.uv.fs_stat(path)
+        mtimes[path] = stat and stat.mtime.sec or 0
+      end
+      item.mtime = mtimes[path]
+      -- top to bottom within a file
+      item.lnum = item.pos and item.pos[1] or 0
+      return item
+    end,
+    matcher = { sort_empty = true },
+    show_empty = true,
+    supports_live = false,
+    layout = "ivy_split",
+  })
+end
+
+-- ;cl types "@cl; ", ;newcl starts a new idea (M.new_section), registered
+-- here like the ;livestream snippets so they go with the switch file too
+local function register_snippets()
+  local ok, ls = pcall(require, "luasnip")
+  if not ok then
+    return
+  end
+  ls.add_snippets("markdown", {
+    ls.snippet(
+      { trig = ";cl", name = "Claude prompt", desc = "@cl; line, <leader>aa sends it" },
+      ls.text_node("@cl; ")
+    ),
+    ls.snippet(
+      { trig = ";newcl", name = "New Claude idea", desc = "New H2 at the end of the note with an @cl; line" },
+      ls.function_node(function()
+        vim.schedule(M.new_section)
+        return ""
+      end, {})
+    ),
+  }, { key = "claude_ideas" })
+end
+
 function M.stop()
   local sec = section_at_cursor(api.nvim_get_current_buf())
   local idea = sec and sec.meta and ideas[sec.meta.session]
@@ -2503,6 +2677,7 @@ function M.stop()
 end
 
 function M.setup()
+  register_snippets()
   for name, link in pairs({
     ClaudeIdeasWorking = "DiagnosticInfo",
     ClaudeIdeasQuestion = "DiagnosticError",

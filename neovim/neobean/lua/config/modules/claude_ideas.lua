@@ -253,28 +253,37 @@ local function elapsed(seconds)
   return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
 end
 
+-- What an idea is doing (text, highlight), shown after its heading, in the
+-- sidebar's bar and in the ideas picker. nil before its first run
+local function idea_status(idea)
+  if #idea_requests(idea) > 0 then
+    return "● question waiting", "ClaudeIdeasQuestion"
+  elseif idea.job then
+    local text = "◐ working " .. elapsed(os.time() - idea.started)
+    if idea.activity then
+      text = text .. " · " .. idea.activity
+    end
+    return text, "ClaudeIdeasWorking"
+  elseif idea.status == "done" then
+    return "✓ done " .. os.date("%H:%M", idea.finished), "ClaudeIdeasDone"
+  elseif idea.status == "error" then
+    return "✗ failed " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
+  elseif idea.status == "stopped" then
+    return "■ stopped " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
+  end
+end
+
 local function render(idea)
   local row = head_row(idea)
   if not row then
     return
   end
-  local text, hl
-  if #idea_requests(idea) > 0 then
-    text, hl = "● question waiting  <leader>aq", "ClaudeIdeasQuestion"
-  elseif idea.job then
-    text = "◐ working " .. elapsed(os.time() - idea.started)
-    if idea.activity then
-      text = text .. " · " .. idea.activity
-    end
-    hl = "ClaudeIdeasWorking"
-  elseif idea.status == "done" then
-    text, hl = "✓ done " .. os.date("%H:%M", idea.finished), "ClaudeIdeasDone"
-  elseif idea.status == "error" then
-    text, hl = "✗ failed " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
-  elseif idea.status == "stopped" then
-    text, hl = "■ stopped " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
-  else
+  local text, hl = idea_status(idea)
+  if not text then
     return
+  end
+  if hl == "ClaudeIdeasQuestion" then
+    text = text .. "  <leader>aq"
   end
   idea.status_mark = api.nvim_buf_set_extmark(idea.buf, ns_status, row, 0, {
     id = idea.status_mark,
@@ -287,6 +296,10 @@ end
 
 local published
 local function publish()
+  -- a question or answer shows in lualine now, not on its next 1 s refresh
+  pcall(function()
+    require("lualine").refresh()
+  end)
   local wid, pid = vim.env.KITTY_WINDOW_ID, vim.env.KITTY_PID
   if not wid or not pid then
     return
@@ -489,7 +502,7 @@ local function choose(o, done)
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
--- o = { title, text, on_goto }
+-- o = { title, text, on_goto, on_close }
 local function show_text(o)
   local width = math.min(100, vim.o.columns - 8)
   local lines = vim.split(o.text, "\n", { plain = true })
@@ -508,6 +521,10 @@ local function show_text(o)
   local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
+  if o.on_close then
+    -- however it closes (q, :q, another window), the buffer is wiped with it
+    api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = o.on_close })
+  end
   local function close()
     if api.nvim_win_is_valid(win) then
       api.nvim_win_close(win, true)
@@ -662,6 +679,11 @@ local function show_result(idea)
     text = last.text,
     on_goto = function()
       goto_idea(idea)
+    end,
+    -- lualine stops showing it as done once I closed the box
+    on_close = function()
+      last.seen = true
+      publish()
     end,
   })
 end
@@ -1515,6 +1537,379 @@ function M.summon()
   end)
 end
 
+-- ─── conversation sidebar ──────────────────────────────────────────────────
+
+local transcript = require("config.modules.claude_transcript")
+local ns_panel = api.nvim_create_namespace("claude_ideas_panel")
+-- { buf, win, idea, state (claude_transcript), expanded = { [tool id] = true },
+-- rows = { [row] = tool item }, timer }
+local panel = { expanded = {}, rows = {} }
+
+local function panel_open()
+  return panel.win ~= nil and api.nvim_win_is_valid(panel.win)
+end
+
+-- The idea of the H2 under the cursor, also one not summoned since Neovim
+-- started (its hidden line has the session)
+local function idea_at_cursor()
+  local buf = api.nvim_get_current_buf()
+  if buf == panel.buf or vim.bo[buf].filetype ~= "markdown" then
+    return nil
+  end
+  local sec = section_at_cursor(buf)
+  if sec and sec.meta and sec.meta.session then
+    return idea_for(buf, sec)
+  end
+end
+
+local function panel_winbar()
+  if not panel_open() then
+    return
+  end
+  local function esc(s)
+    return (s:gsub("%%", "%%%%"))
+  end
+  local bar = " %#Title#" .. esc(panel.idea.title)
+  local text, hl = idea_status(panel.idea)
+  if text then
+    bar = bar .. "  %#" .. hl .. "#" .. esc(text)
+  end
+  vim.wo[panel.win].winbar = bar
+end
+
+-- keep = don't follow the end (an expanded tool call stays where it is)
+local function panel_render(keep)
+  if not panel_open() then
+    return
+  end
+  local lines, hls, rows = {}, {}, {}
+  local function push(line, hl)
+    table.insert(lines, line)
+    hls[#lines] = hl
+  end
+  local items = panel.state and panel.state.items or {}
+  if #items == 0 then
+    push("_Nothing yet, the conversation shows here once Claude starts on it_", "Comment")
+  end
+  local prev
+  for _, item in ipairs(items) do
+    -- tool calls in a row stay together, everything else gets a blank line
+    if prev and not (prev.kind == "tool" and item.kind == "tool") then
+      push("")
+    end
+    if item.kind == "you" then
+      for i, l in ipairs(vim.split(item.text, "\n", { plain = true })) do
+        push((i == 1 and "> **you:** " or "> ") .. l)
+      end
+    elseif item.kind == "claude" then
+      for _, l in ipairs(vim.split(item.text, "\n", { plain = true })) do
+        push(l)
+      end
+    elseif item.kind == "note" then
+      push("_" .. item.text .. "_", "Comment")
+    elseif item.kind == "ask" then
+      local function answer_lines(answer)
+        for _, l in ipairs(vim.split(answer, "\n", { plain = true })) do
+          push("  → " .. l, item.is_error and "ClaudeIdeasError" or "ClaudeIdeasDone")
+        end
+      end
+      -- each answer under its question, or the whole reply after them all
+      local paired = item.answers and #item.answers == #item.questions
+      for i, q in ipairs(item.questions) do
+        push("● " .. q, "ClaudeIdeasQuestion")
+        if paired then
+          answer_lines(item.answers[i])
+        end
+      end
+      if not item.answers then
+        push("  → waiting for you", "ClaudeIdeasQuestion")
+      elseif not paired then
+        answer_lines(item.answers[1])
+      end
+    else
+      local open = panel.expanded[item.id]
+      push(
+        (open and "▾ " or "▸ ") .. item.label .. (item.is_error and "  (failed)" or ""),
+        item.is_error and "ClaudeIdeasError" or "Comment"
+      )
+      rows[#lines] = item
+      if open then
+        local detail, lang = transcript.detail(item)
+        -- four backticks, so ``` in a result doesn't end the block
+        push("````" .. lang)
+        for _, l in ipairs(detail) do
+          push(l)
+        end
+        push("````")
+      end
+    end
+    prev = item
+  end
+
+  local buf, win = panel.buf, panel.win
+  local at_end = api.nvim_win_get_cursor(win)[1] >= api.nvim_buf_line_count(buf)
+  local view = api.nvim_win_call(win, vim.fn.winsaveview)
+  vim.bo[buf].modifiable = true
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  api.nvim_buf_clear_namespace(buf, ns_panel, 0, -1)
+  for row, hl in pairs(hls) do
+    api.nvim_buf_set_extmark(buf, ns_panel, row - 1, 0, {
+      end_row = row - 1,
+      end_col = #lines[row],
+      hl_group = hl,
+      priority = 200,
+    })
+  end
+  panel.rows = rows
+  if at_end and not keep then
+    api.nvim_win_set_cursor(win, { #lines, 0 })
+  else
+    api.nvim_win_call(win, function()
+      vim.fn.winrestview(view)
+    end)
+  end
+end
+
+-- New messages and the status bar, twice a second while the sidebar is open
+local function panel_tick()
+  if not panel_open() then
+    if panel.timer then
+      panel.timer:stop()
+      panel.timer:close()
+      panel.timer = nil
+    end
+    return
+  end
+  if not panel.state then
+    -- a new conversation has no transcript until Claude starts
+    local path = transcript.path(panel.idea.session)
+    panel.state = path and transcript.new(path)
+  end
+  if panel.state and transcript.update(panel.state) then
+    panel_render()
+  end
+  panel_winbar()
+end
+
+local function panel_buffer()
+  if panel.buf and api.nvim_buf_is_valid(panel.buf) then
+    return panel.buf
+  end
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "hide"
+  api.nvim_buf_set_name(buf, "Claude conversation")
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].modifiable = false
+  local function map(lhs, fn, desc)
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, desc = desc })
+  end
+  map("<CR>", function()
+    local item = panel.rows[api.nvim_win_get_cursor(0)[1]]
+    if item then
+      panel.expanded[item.id] = not panel.expanded[item.id] or nil
+      panel_render(true)
+    end
+  end, "[P]Claude: show or hide what this tool call did")
+  map("q", function()
+    api.nvim_win_close(0, true)
+  end, "[P]Claude: close the conversation")
+  map("gh", function()
+    goto_idea(panel.idea)
+  end, "[P]Claude: go to this idea's heading")
+  panel.buf = buf
+  return buf
+end
+
+local function panel_show(idea)
+  panel.idea, panel.expanded = idea, {}
+  local path = transcript.path(idea.session)
+  panel.state = path and transcript.new(path)
+  if panel.state then
+    transcript.update(panel.state)
+  end
+  local buf = panel_buffer()
+  if not panel_open() then
+    -- far right, full height, the cursor stays in the note
+    panel.win = api.nvim_open_win(buf, false, {
+      split = "right",
+      win = -1,
+      width = math.min(70, math.floor(vim.o.columns * 0.4)),
+    })
+    for option, value in pairs({
+      wrap = true,
+      linebreak = true,
+      number = false,
+      relativenumber = false,
+      signcolumn = "no",
+      foldcolumn = "0",
+      statuscolumn = "",
+      spell = false,
+      winfixwidth = true,
+      cursorline = false,
+    }) do
+      vim.wo[panel.win][option] = value
+    end
+  end
+  -- opens at the newest message
+  api.nvim_win_set_cursor(panel.win, { api.nvim_buf_line_count(buf), 0 })
+  panel_render()
+  panel_winbar()
+  if not panel.timer then
+    panel.timer = vim.uv.new_timer()
+    panel.timer:start(500, 500, vim.schedule_wrap(panel_tick))
+  end
+end
+
+-- <leader>al: the conversation of the idea under the cursor (or the one that
+-- works, or the newest answer). It stays on that idea while I move around;
+-- again under another idea switches to it, anywhere else closes it
+function M.conversation()
+  acknowledge()
+  local target = idea_at_cursor()
+  if panel_open() then
+    if target and target ~= panel.idea then
+      panel_show(target)
+    else
+      api.nvim_win_close(panel.win, true)
+    end
+    return
+  end
+  if not target then
+    for _, idea in pairs(ideas) do
+      if idea.job then
+        target = idea
+        break
+      end
+    end
+  end
+  if not target then
+    for _, idea in pairs(ideas) do
+      if idea.last and (not target or idea.last.at > target.last.at) then
+        target = idea
+      end
+    end
+  end
+  if not target then
+    vim.notify("Put the cursor under an idea's heading", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  panel_show(target)
+end
+
+-- ─── lualine and the ideas picker ──────────────────────────────────────────
+
+local function shorten(text, max)
+  return vim.fn.strchars(text) > max and (vim.fn.strcharpart(text, 0, max - 1) .. "…") or text
+end
+
+-- For lualine's Claude item: { text, kind } while a run works, waits for me
+-- or finished with an answer I haven't closed yet, nil otherwise. kind is
+-- question, working, done or error
+function M.statusline()
+  local req = requests[1]
+  if req then
+    return { text = "● question · " .. shorten(req.idea.title, 30), kind = "question" }
+  end
+  local working = {}
+  for _, idea in pairs(ideas) do
+    if idea.job then
+      table.insert(working, idea)
+    end
+  end
+  if #working == 1 then
+    local idea = working[1]
+    local text = string.format("◐ %s %s", shorten(idea.title, 30), elapsed(os.time() - idea.started))
+    if idea.activity then
+      text = text .. " · " .. shorten(idea.activity, 30)
+    end
+    return { text = text, kind = "working" }
+  elseif #working > 1 then
+    return { text = string.format("◐ %d working", #working), kind = "working" }
+  end
+  local newest
+  for _, idea in pairs(ideas) do
+    if idea.last and not idea.last.seen and (not newest or idea.last.at > newest.last.at) then
+      newest = idea
+    end
+  end
+  if newest then
+    local last = newest.last
+    return {
+      text = string.format(
+        "%s %s · %s",
+        last.failed and "✗ failed" or "✓ done",
+        os.date("%H:%M", last.at),
+        shorten(newest.title, 30)
+      ),
+      kind = last.failed and "error" or "done",
+    }
+  end
+end
+
+-- Clicking lualine's item answers a waiting question, else opens the sidebar
+function M.statusline_click()
+  if #requests > 0 then
+    M.answer()
+  else
+    M.conversation()
+  end
+end
+
+-- <leader>ai: every idea in the open notes, working and waiting ones first
+function M.ideas()
+  acknowledge()
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and buf ~= panel.buf and vim.bo[buf].filetype == "markdown" then
+      for _, h in ipairs(headings(buf)) do
+        local sec = h.level == 2 and section(buf, h.row)
+        if sec and sec.meta and sec.meta.session then
+          idea_for(buf, sec)
+        end
+      end
+    end
+  end
+  local list = vim.tbl_filter(function(idea)
+    return head_row(idea) ~= nil
+  end, vim.tbl_values(ideas))
+  if #list == 0 then
+    vim.notify("No Claude ideas in the open notes", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  local function rank(idea)
+    if #idea_requests(idea) > 0 then
+      return 0
+    end
+    return idea.job and 1 or 2
+  end
+  table.sort(list, function(a, b)
+    if rank(a) ~= rank(b) then
+      return rank(a) < rank(b)
+    end
+    local ta, tb = a.finished or a.started or 0, b.finished or b.started or 0
+    if ta ~= tb then
+      return ta > tb
+    end
+    return a.title < b.title
+  end)
+  vim.ui.select(list, {
+    prompt = "Claude ideas",
+    format_item = function(idea)
+      return string.format(
+        "%s  %s  ·  %s",
+        idea.title,
+        idea_status(idea) or "idle",
+        vim.fn.fnamemodify(idea.note, ":t:r")
+      )
+    end,
+    snacks = keep_order,
+  }, function(idea)
+    if idea then
+      goto_idea(idea)
+    end
+  end)
+end
+
 function M.stop()
   local sec = section_at_cursor(api.nvim_get_current_buf())
   local idea = sec and sec.meta and ideas[sec.meta.session]
@@ -1617,6 +2012,7 @@ M._queue = function()
   return queue
 end
 M._finish = finish
+M._panel = panel
 M._start_server = function()
   start_server()
   return server_path

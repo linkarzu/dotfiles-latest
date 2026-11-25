@@ -129,6 +129,26 @@ end
 --   }
 -- end
 
+-- Claude ideas (config/modules/claude_ideas.lua, loaded only with its switch
+-- file): what the Claude runs started from the daily note are doing, shown
+-- while one works, waits for me or just finished. Red question, blue working,
+-- green done, the same palette slots as the kitty tab dots
+local claude_colors = {
+  question = "linkarzu_color11",
+  error = "linkarzu_color11",
+  working = "linkarzu_color03",
+  done = "linkarzu_color02",
+}
+
+local function claude_ideas_status()
+  local claude_ideas = package.loaded["config.modules.claude_ideas"]
+  return claude_ideas and claude_ideas.statusline() or nil
+end
+
+local function should_show_claude_ideas()
+  return claude_ideas_status() ~= nil
+end
+
 local function create_separator(condition)
   return {
     cond = condition,
@@ -227,11 +247,35 @@ return {
         },
       }
 
+      -- CLAUDE IDEAS, clicking it answers a waiting question or opens the
+      -- conversation sidebar
+      table.insert(opts.sections.lualine_x, 1, create_separator(should_show_claude_ideas))
+      table.insert(opts.sections.lualine_x, 2, {
+        function()
+          local status = claude_ideas_status()
+          return status and status.text or ""
+        end,
+        cond = should_show_claude_ideas,
+        color = function()
+          local status = claude_ideas_status()
+          return {
+            fg = colors[claude_colors[status and status.kind or "working"]],
+            bg = colors["linkarzu_color17"],
+            gui = "bold",
+          }
+        end,
+        on_click = function()
+          package.loaded["config.modules.claude_ideas"].statusline_click()
+        end,
+        separator = { left = "", right = "" },
+        padding = 1,
+      })
+
       -- SPELLING left separator
-      table.insert(opts.sections.lualine_x, 1, create_separator(should_show_spell_status))
+      table.insert(opts.sections.lualine_x, 3, create_separator(should_show_spell_status))
 
       -- SPELLING component
-      table.insert(opts.sections.lualine_x, 2, {
+      table.insert(opts.sections.lualine_x, 4, {
         get_spell_status, -- Display spell status text
         cond = should_show_spell_status,
         color = function()
@@ -242,10 +286,10 @@ return {
       })
 
       -- PERMISSIONS left separator
-      table.insert(opts.sections.lualine_x, 3, create_separator(should_show_permissions))
+      table.insert(opts.sections.lualine_x, 5, create_separator(should_show_permissions))
 
       -- PERMISSIONS component
-      table.insert(opts.sections.lualine_x, 4, {
+      table.insert(opts.sections.lualine_x, 6, {
         get_file_permissions, -- Display permissions text
         cond = should_show_permissions,
         color = function()
@@ -257,7 +301,7 @@ return {
       })
 
       -- HOSTNAME right separator
-      table.insert(opts.sections.lualine_x, 5, create_separator()) -- For hostname, no condition needed
+      table.insert(opts.sections.lualine_x, 7, create_separator()) -- For hostname, no condition needed
 
       -- -- HOSTNAME components
       -- local hostname_with_others = create_hostname_component(has_additional_components)

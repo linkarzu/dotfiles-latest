@@ -2932,13 +2932,29 @@ local function register_snippets()
     return
   end
   local events = require("luasnip.util.events")
+  -- the bullet only on an empty line: after a bullet ("- ;cl") or other text
+  -- it types just "@cl; ", never "- - @cl; ". Two snippets, each shown and
+  -- expanded only on its kind of line (line_to_cursor ends in the trigger,
+  -- or the part of it typed so far)
+  local function bare(line_to_cursor)
+    return line_to_cursor:gsub(";%w*$", ""):match("^%s*$") ~= nil
+  end
+  local function bulleted(line_to_cursor)
+    return not bare(line_to_cursor)
+  end
   ls.add_snippets("markdown", {
     ls.snippet({
       trig = ";cl",
       name = "Claude prompt",
       desc = "- @cl; line, <leader>aa sends it",
       docstring = prompt_reach,
-    }, ls.text_node("- @cl; ")),
+    }, ls.text_node("- @cl; "), { condition = bare, show_condition = bare }),
+    ls.snippet({
+      trig = ";cl",
+      name = "Claude prompt",
+      desc = "@cl; after the line's bullet or text, <leader>aa sends it",
+      docstring = prompt_reach,
+    }, ls.text_node("@cl; "), { condition = bulleted, show_condition = bulleted }),
     -- The heading is made in pre_expand, which only runs when the snippet is
     -- really expanded (Ctrl-y). A function node did it before, and blink.cmp
     -- runs those to preview the snippet while I type ";new"

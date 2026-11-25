@@ -495,8 +495,10 @@ local function choose(o, done)
   end
 
   local height = draw()
-  local footer = o.multi and " j/k move · Space toggle · Enter send · q later "
-    or " j/k move · Enter pick · q later "
+  -- Ctrl-s commits, not Enter or a digit: a box that opened by itself while
+  -- I was typing would take the Enter I meant for the note as an answer
+  local footer = o.multi and " j/k move · Space toggle · Ctrl-s send · q later "
+    or " j/k move · Ctrl-s pick · q later "
   if o.on_goto then
     footer = footer:gsub(" $", " · g heading ")
   end
@@ -542,8 +544,15 @@ local function choose(o, done)
     end
   end
 
+  -- a box that opened by itself ignores keys for half a second, so one that
+  -- was already on its way can't do anything in it
+  local ready_at = o.guard and (vim.uv.hrtime() / 1e6 + 500) or 0
   local function map(lhs, fn)
-    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+    vim.keymap.set("n", lhs, function()
+      if vim.uv.hrtime() / 1e6 >= ready_at then
+        fn()
+      end
+    end, { buffer = buf, nowait = true })
   end
   map("j", function()
     move(sel + 1)
@@ -560,9 +569,6 @@ local function choose(o, done)
   for i = 1, #items do
     map(tostring(i), function()
       move(i)
-      if not o.multi then
-        pick()
-      end
     end)
   end
   map(" ", function()
@@ -571,7 +577,9 @@ local function choose(o, done)
       move(sel)
     end
   end)
-  map("<CR>", pick)
+  map("<C-s>", pick)
+  -- Enter does nothing here
+  map("<CR>", function() end)
   for _, lhs in ipairs({ "q", "<Esc>" }) do
     map(lhs, function()
       close()
@@ -589,7 +597,7 @@ local function choose(o, done)
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
--- o = { title, text, on_goto, on_close }
+-- o = { title, text, on_goto, on_close, guard }
 local function show_text(o)
   local width = math.min(100, vim.o.columns - 8)
   local lines = vim.split(o.text, "\n", { plain = true })
@@ -612,9 +620,11 @@ local function show_text(o)
     -- however it closes (q, :q, another window), the buffer is wiped with it
     api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = o.on_close })
   end
+  local ready_at = o.guard and (vim.uv.hrtime() / 1e6 + 500) or 0
   local function close()
-    if api.nvim_win_is_valid(win) then
+    if api.nvim_win_is_valid(win) and vim.uv.hrtime() / 1e6 >= ready_at then
       api.nvim_win_close(win, true)
+      return true
     end
   end
   for _, lhs in ipairs({ "q", "<Esc>" }) do
@@ -622,8 +632,9 @@ local function show_text(o)
   end
   if o.on_goto then
     vim.keymap.set("n", "gh", function()
-      close()
-      o.on_goto()
+      if close() then
+        o.on_goto()
+      end
     end, { buffer = buf, nowait = true })
   end
 end
@@ -676,7 +687,8 @@ local function describe_permission(params)
   return string.format("Claude wants to use %s:\n%s", name, json)
 end
 
-local function open_request(req)
+-- auto = it opened by itself, its first box ignores keys for half a second
+local function open_request(req, auto)
   local idea = req.idea
   local on_goto = function()
     goto_idea(idea)
@@ -691,6 +703,7 @@ local function open_request(req)
       },
       custom = "Deny and tell Claude why…",
       on_goto = on_goto,
+      guard = auto,
     }, function(answer)
       if not answer then
         return
@@ -728,6 +741,7 @@ local function open_request(req)
       multi = q.multiSelect,
       custom = "Type my own answer…",
       on_goto = on_goto,
+      guard = auto and i == 1,
     }, function(answer)
       if not answer then
         return -- stays waiting, <leader>aq asks again from the first question
@@ -759,11 +773,12 @@ function M.answer()
   end
 end
 
-local function show_result(idea)
+local function show_result(idea, auto)
   local last = idea.last
   show_text({
     title = string.format("%s · %s %s", idea.title, last.failed and "failed" or "done", os.date("%H:%M", last.at)),
     text = last.text,
+    guard = auto,
     on_goto = function()
       goto_idea(idea)
     end,
@@ -791,10 +806,10 @@ show_next = function()
     if item.req then
       -- skip one already answered with <leader>aq or ended with its run
       if vim.tbl_contains(requests, item.req) then
-        open_request(item.req)
+        open_request(item.req, true)
       end
     else
-      show_result(item.idea)
+      show_result(item.idea, true)
     end
   end
 end

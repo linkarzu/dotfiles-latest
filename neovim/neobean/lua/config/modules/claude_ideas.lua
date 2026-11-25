@@ -2923,8 +2923,9 @@ function M.history()
   })
 end
 
--- ;cl types "@cl; ", ;newcl starts a new idea (M.new_section), registered
--- here like the ;livestream snippets so they go with the switch file too
+-- ;cl types "- @cl; " (a bullet, the way I write them), ;newcl starts a new
+-- idea (M.new_section), registered here like the ;livestream snippets so they
+-- go with the switch file too
 local function register_snippets()
   local ok, ls = pcall(require, "luasnip")
   if not ok then
@@ -2935,9 +2936,9 @@ local function register_snippets()
     ls.snippet({
       trig = ";cl",
       name = "Claude prompt",
-      desc = "@cl; line, <leader>aa sends it",
+      desc = "- @cl; line, <leader>aa sends it",
       docstring = prompt_reach,
-    }, ls.text_node("@cl; ")),
+    }, ls.text_node("- @cl; ")),
     -- The heading is made in pre_expand, which only runs when the snippet is
     -- really expanded (Ctrl-y). A function node did it before, and blink.cmp
     -- runs those to preview the snippet while I type ";new"

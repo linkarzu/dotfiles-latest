@@ -2108,7 +2108,7 @@ local function panel_show(note, idea)
   end
   local buf = panel_buffer()
   if not panel_open() then
-    -- far right, full height, the cursor stays in the note
+    -- far right, full height
     panel.win = api.nvim_open_win(buf, false, {
       split = "right",
       win = -1,
@@ -2142,11 +2142,14 @@ local function panel_show(note, idea)
     panel.timer = vim.uv.new_timer()
     panel.timer:start(500, 500, vim.schedule_wrap(panel_tick))
   end
+  -- the cursor goes along, q (or <leader>al there) closes it and goes back
+  api.nvim_set_current_win(panel.win)
 end
 
 -- <leader>al: the sidebar with every idea of this note, the one under the
--- cursor opened. Under an idea while it's open: opens that one too and shows
--- it; anywhere else closes the sidebar
+-- cursor opened, and the cursor goes into it on that idea's header. Under an
+-- idea while it's open: opens that one too and goes there; anywhere else
+-- (the sidebar itself too) closes it
 function M.conversation()
   acknowledge()
   local buf = api.nvim_get_current_buf()

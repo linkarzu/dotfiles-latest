@@ -2671,6 +2671,95 @@ local prompt_reach = {
   "<leader>aa sends every @cl; of the H2 under the cursor.",
 }
 
+-- <leader>ah: every idea in the notes under the cwd (their hidden
+-- "<!-- claude session=... -->" lines), the one Claude worked on last first
+-- (its transcript's time, the note's when it has none), pending prompts or
+-- not, to jump back into an idea from another day
+function M.history()
+  local result = vim
+    .system({
+      "rg",
+      "--no-heading",
+      "--line-number",
+      "--no-ignore",
+      "--glob",
+      "*.md",
+      "--only-matching",
+      "<!-- claude .*-->",
+      vim.fn.getcwd(),
+    }, { text = true })
+    :wait()
+  local items, files = {}, {}
+  for line in (result.stdout or ""):gmatch("[^\n]+") do
+    local file, row, meta_text = line:match("^(.-):(%d+):<!%-%- claude (.-) %-%->")
+    local meta = meta_text and parse_meta(meta_text)
+    if meta and meta.session then
+      row = tonumber(row)
+      files[file] = files[file] or vim.fn.readfile(file)
+      -- its heading: the nearest H2 above the hidden line
+      local head
+      for r = row - 1, 1, -1 do
+        if files[file][r]:match("^##%s") then
+          head = r
+          break
+        end
+      end
+      if head then
+        local path = transcript.path(meta.session)
+        local stat = vim.uv.fs_stat(path or file)
+        local idea = ideas[meta.session]
+        table.insert(items, {
+          title = files[file][head]:match("^##%s+(.-)%s*$"),
+          file = file,
+          pos = { head, 0 },
+          at = stat and stat.mtime.sec or 0,
+          note = vim.fn.fnamemodify(file, ":t:r"),
+          folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
+          status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
+        })
+      end
+    end
+  end
+  if #items == 0 then
+    vim.notify("No Claude ideas in the notes under " .. vim.fn.getcwd(), vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  table.sort(items, function(a, b)
+    return a.at > b.at
+  end)
+  for _, item in ipairs(items) do
+    item.text = table.concat({ item.title, item.note, item.folder }, " ")
+  end
+  Snacks.picker({
+    title = "Claude ideas",
+    items = items,
+    format = function(item)
+      local ret = {
+        { os.date("%m-%d %H:%M", item.at), "Comment" },
+        { "  " },
+        { item.title, "Title" },
+        { "  ·  " .. item.note .. "  ·  " .. item.folder, "Comment" },
+      }
+      if item.status then
+        table.insert(ret, { "  " .. item.status, "ClaudeIdeasWorking" })
+      end
+      return ret
+    end,
+    -- newest first also while filtering
+    sort = { fields = { "idx" } },
+    matcher = { sort_empty = true },
+    confirm = function(picker, item)
+      picker:close()
+      if item then
+        vim.cmd("edit " .. vim.fn.fnameescape(item.file))
+        api.nvim_win_set_cursor(0, { item.pos[1], 0 })
+        -- my notes open folded, show the heading
+        vim.cmd("normal! zvzt")
+      end
+    end,
+  })
+end
+
 -- ;cl types "@cl; ", ;newcl starts a new idea (M.new_section), registered
 -- here like the ;livestream snippets so they go with the switch file too
 local function register_snippets()

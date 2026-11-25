@@ -1683,7 +1683,30 @@ local function panel_winbar()
   vim.wo[panel.win].winbar = bar
 end
 
--- keep = don't follow the end (an expanded tool call stays where it is)
+-- The conversation split into turns, each starting with my prompts (several
+-- @claude lines sent together are one turn), oldest first
+local function panel_turns(items)
+  local turns, turn = {}, nil
+  for i, item in ipairs(items) do
+    if not turn or (item.kind == "you" and items[i - 1].kind ~= "you") then
+      turn = {}
+      table.insert(turns, turn)
+    end
+    table.insert(turn, item)
+  end
+  return turns
+end
+
+local function prompt_time(at)
+  if not at then
+    return ""
+  end
+  return " · " .. os.date(os.date("%F", at) == os.date("%F") and "%H:%M" or "%m-%d %H:%M", at)
+end
+
+-- Newest turn on top, each turn reads top to bottom. keep = leave the view
+-- alone (Enter on a tool call); otherwise the view stays on the top when it
+-- was there, or on the same text further down while new lines come in above
 local function panel_render(keep)
   if not panel_open() then
     return
@@ -1693,26 +1716,19 @@ local function panel_render(keep)
     table.insert(lines, line)
     hls[#lines] = hl
   end
-  local items = panel.state and panel.state.items or {}
-  if #items == 0 then
-    push("_Nothing yet, the conversation shows here once Claude starts on it_", "Comment")
-  end
-  local prev
-  for _, item in ipairs(items) do
-    -- tool calls in a row stay together, everything else gets a blank line
-    if prev and not (prev.kind == "tool" and item.kind == "tool") then
-      push("")
-    end
+
+  local function push_item(item)
     if item.kind == "you" then
-      for i, l in ipairs(vim.split(item.text, "\n", { plain = true })) do
-        push((i == 1 and "> **you:** " or "> ") .. l)
+      push("you" .. prompt_time(item.at), "ClaudeIdeasYouHead")
+      for _, l in ipairs(vim.split(item.text, "\n", { plain = true })) do
+        push(l, "ClaudeIdeasYou")
       end
     elseif item.kind == "claude" then
       for _, l in ipairs(vim.split(item.text, "\n", { plain = true })) do
         push(l)
       end
     elseif item.kind == "note" then
-      push("_" .. item.text .. "_", "Comment")
+      push(item.text, "Comment")
     elseif item.kind == "ask" then
       local function answer_lines(answer)
         for _, l in ipairs(vim.split(answer, "\n", { plain = true })) do
@@ -1749,11 +1765,38 @@ local function panel_render(keep)
         push("````")
       end
     end
-    prev = item
+  end
+
+  local items = panel.state and panel.state.items or {}
+  if #items == 0 then
+    push("Nothing yet, the conversation shows here once Claude starts on it", "Comment")
+  end
+  local turns = panel_turns(items)
+  -- lines of the newest turn, a working run adds its new lines at its end
+  local top_len
+  for t = #turns, 1, -1 do
+    if t < #turns then
+      top_len = top_len or #lines
+      push("")
+      push(string.rep("─", 40), "Comment")
+      push("")
+    end
+    local prev
+    for _, item in ipairs(turns[t]) do
+      -- prompts sent together and tool calls in a row stay together,
+      -- everything else gets a blank line
+      local together = prev and prev.kind == item.kind and (item.kind == "tool" or item.kind == "you")
+      if prev and not together then
+        push("")
+      end
+      push_item(item)
+      prev = item
+    end
   end
 
   local buf, win = panel.buf, panel.win
-  local at_end = api.nvim_win_get_cursor(win)[1] >= api.nvim_buf_line_count(buf)
+  local old_count = api.nvim_buf_line_count(buf)
+  local cursor = api.nvim_win_get_cursor(win)
   local view = api.nvim_win_call(win, vim.fn.winsaveview)
   vim.bo[buf].modifiable = true
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -1767,13 +1810,22 @@ local function panel_render(keep)
       priority = 200,
     })
   end
-  panel.rows = rows
-  if at_end and not keep then
-    api.nvim_win_set_cursor(win, { #lines, 0 })
-  else
+  top_len = top_len or #lines
+  -- new lines come in at the end of the newest turn, or as a whole new turn
+  -- on top: when that's above what I'm reading, move down with them
+  local above = #turns ~= (panel.turn_count or #turns) or cursor[1] > (panel.top_len or 0)
+  if not keep and cursor[1] > 1 and above then
+    local delta = #lines - old_count
+    view.lnum = math.max(1, math.min(#lines, view.lnum + delta))
+    view.topline = math.max(1, math.min(#lines, view.topline + delta))
+  end
+  panel.rows, panel.top_len, panel.turn_count = rows, top_len, #turns
+  if keep or cursor[1] > 1 then
     api.nvim_win_call(win, function()
       vim.fn.winrestview(view)
     end)
+  else
+    api.nvim_win_set_cursor(win, { 1, 0 })
   end
 end
 
@@ -1804,8 +1856,13 @@ local function panel_buffer()
   end
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
-  api.nvim_buf_set_name(buf, "Claude conversation")
-  vim.bo[buf].filetype = "markdown"
+  -- not a file name, so nothing treats it as a note in the cwd
+  api.nvim_buf_set_name(buf, "claude://conversation")
+  -- Its own filetype with markdown colors from treesitter: as filetype
+  -- markdown my LSPs, heading folds, render-markdown and auto-save all
+  -- reacted to every redraw of thousands of lines and froze Neovim
+  vim.bo[buf].filetype = "claude_conversation"
+  pcall(vim.treesitter.start, buf, "markdown")
   vim.bo[buf].modifiable = false
   local function map(lhs, fn, desc)
     vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, desc = desc })
@@ -1828,7 +1885,7 @@ local function panel_buffer()
 end
 
 local function panel_show(idea)
-  panel.idea, panel.expanded = idea, {}
+  panel.idea, panel.expanded, panel.top_len, panel.turn_count = idea, {}, nil, nil
   local path = transcript.path(idea.session)
   panel.state = path and transcript.new(path)
   if panel.state then
@@ -1853,12 +1910,13 @@ local function panel_show(idea)
       spell = false,
       winfixwidth = true,
       cursorline = false,
+      foldenable = false,
     }) do
       vim.wo[panel.win][option] = value
     end
   end
-  -- opens at the newest message
-  api.nvim_win_set_cursor(panel.win, { api.nvim_buf_line_count(buf), 0 })
+  -- opens at the newest message, on top
+  api.nvim_win_set_cursor(panel.win, { 1, 0 })
   panel_render()
   panel_winbar()
   if not panel.timer then
@@ -2089,6 +2147,8 @@ function M.setup()
     ClaudeIdeasDone = "DiagnosticOk",
     ClaudeIdeasError = "DiagnosticError",
     ClaudeIdeasSent = "Comment",
+    ClaudeIdeasYouHead = "Title",
+    ClaudeIdeasYou = "Special",
   }) do
     api.nvim_set_hl(0, name, { link = link, default = true })
   end
@@ -2174,6 +2234,9 @@ M._queue = function()
 end
 M._finish = finish
 M._panel = panel
+M._panel_render = function(keep)
+  panel_render(keep)
+end
 M._start_server = function()
   start_server()
   return server_path

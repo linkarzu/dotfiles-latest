@@ -108,7 +108,21 @@ function M.detail(item)
   return lines, lang
 end
 
-local function add_prompt(state, text)
+-- seconds between local time and UTC, the transcript's timestamps are UTC
+local utc_offset = os.time() - os.time(os.date("!*t"))
+
+-- "2026-11-25T02:08:09.123Z" -> epoch seconds, nil if it doesn't parse
+local function parse_time(iso)
+  local y, mo, d, h, mi, s = (iso or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+  if not y then
+    return nil
+  end
+  local t = { year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi) }
+  t.sec = tonumber(s)
+  return os.time(t) + utc_offset
+end
+
+local function add_prompt(state, text, at)
   text = vim.trim(text or "")
   if text == "" then
     return false
@@ -117,7 +131,7 @@ local function add_prompt(state, text)
   local command = text:match("<command%-name>(.-)</command%-name>")
   if command then
     local args = text:match("<command%-args>(.-)</command%-args>") or ""
-    table.insert(state.items, { kind = "you", text = vim.trim(command .. " " .. args) })
+    table.insert(state.items, { kind = "you", text = vim.trim(command .. " " .. args), at = at })
     return true
   end
   -- command output, reminders and notifications Claude Code adds
@@ -131,11 +145,11 @@ local function add_prompt(state, text)
   -- a run from the note lists its @claude lines: "1. (line 48) the prompt"
   if text:match("^Pending @claude lines") then
     for prompt in text:gmatch("\n%d+%. %(line %d+%) ([^\n]+)") do
-      table.insert(state.items, { kind = "you", text = prompt })
+      table.insert(state.items, { kind = "you", text = prompt, at = at })
     end
     return true
   end
-  table.insert(state.items, { kind = "you", text = text })
+  table.insert(state.items, { kind = "you", text = text, at = at })
   return true
 end
 
@@ -170,7 +184,7 @@ local function add_record(state, rec)
   local changed = false
   if rec.type == "user" then
     if type(content) == "string" then
-      return add_prompt(state, content)
+      return add_prompt(state, content, parse_time(rec.timestamp))
     end
     for _, block in ipairs(type(content) == "table" and content or {}) do
       if block.type == "tool_result" then
@@ -184,7 +198,7 @@ local function add_record(state, rec)
           changed = true
         end
       elseif block.type == "text" then
-        changed = add_prompt(state, block.text) or changed
+        changed = add_prompt(state, block.text, parse_time(rec.timestamp)) or changed
       end
     end
   elseif rec.type == "assistant" then

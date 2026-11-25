@@ -1138,6 +1138,35 @@ vim.keymap.set({ "n", "i" }, "<M-a>", function()
   vim.cmd("silent! update")
 end, { desc = "[P]Paste image from system clipboard" })
 
+-- snacks.image previews an image only with the cursor on its ![...](...)
+-- link, so on "- ![Image](...)" with the cursor on the "-" nothing showed.
+-- Its hover asks at_cursor for the image, and when the cursor isn't on one
+-- this answers with the first image of the cursor's line
+do
+  local ok, doc = pcall(require, "snacks.image.doc")
+  if ok and doc.at_cursor and not doc.linkarzu_line_images then
+    doc.linkarzu_line_images = true
+    local at_cursor = doc.at_cursor
+    doc.at_cursor = function(cb)
+      at_cursor(function(src, pos)
+        if src then
+          return cb(src, pos)
+        end
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        doc.find(vim.api.nvim_get_current_buf(), function(imgs)
+          -- find also returns the next line's images, only this line counts
+          for _, img in ipairs(imgs) do
+            if img.range and img.range[1] <= row and img.range[3] >= row then
+              return cb(img.src, img.pos)
+            end
+          end
+          cb()
+        end, { from = row, to = row + 1 })
+      end)
+    end
+  end
+end
+
 -------------------------------------------------------------------------------
 --                       Assets directory
 -------------------------------------------------------------------------------

@@ -182,8 +182,14 @@ end
 -- this need: not blank, not another prompt or heading, indented enough, and
 -- not a list item at the prompt's level (a plain "@cl;" line right above a
 -- "- call mom" bullet must not take it along)
+-- A divider line: ---, *** or ___ (three or more, spaces allowed)
+local function divider(line)
+  local chars = line:gsub("%s", "")
+  return #chars >= 3 and (chars:match("^%-+$") or chars:match("^%*+$") or chars:match("^_+$")) ~= nil
+end
+
 local function continues(next_line, need, indent)
-  if blank(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
+  if blank(next_line) or divider(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
     return false
   end
   local item_indent = next_line:match("^(%s*)[-*+]%s") or next_line:match("^(%s*)%d+[.)]%s")
@@ -1168,7 +1174,7 @@ local function system_prompt(idea)
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
-    "- The lines right after an @claude line, up to the first blank line, the next @claude line or a heading"
+    "- The lines right after an @claude line, up to the first blank line, a --- line, the next @claude line or a heading"
       .. " (usually the rest of its bullet group: details, examples, images), go with that request: read them in"
       .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
       .. " listed with a prompt were copied where you can read them: look at them with Read.",
@@ -1437,7 +1443,7 @@ dispatch = function(idea, quiet)
     local last = blocks[i + 1] and blocks[i + 1].first - 1 or sec.body_last
     for row = b.last + 1, last do
       local line = line_at(idea.buf, row)
-      if blank(line) or line:match("^#") then
+      if blank(line) or divider(line) or line:match("^#") then
         last = row - 1
         break
       end
@@ -2654,8 +2660,8 @@ local prompt_reach = {
   "@cl; <request>",
   "",
   "Covers the lines right after it, up to the first blank",
-  "line, the next @cl; or a heading: its bullet group,",
-  "sub-bullets, wrapped lines and images.",
+  "line, a --- line, the next @cl; or a heading: its",
+  "bullet group, sub-bullets, wrapped lines and images.",
   "",
   "Where it sits tells Claude what 'this' or 'the line",
   "above' means, so an @cl; between two bullets fixes",

@@ -62,6 +62,8 @@ local box_win
 -- boxes waiting to open by themselves, oldest first: { req = } or { idea = }
 local queue = {}
 local show_next
+-- reply_to(idea, text): r in an answer box, defined after dispatch
+local reply_to
 
 -- ─── note structure ────────────────────────────────────────────────────────
 
@@ -455,7 +457,7 @@ end
 -- A box to write my own answer in, as long as I want: the question on top,
 -- an editor under it that starts in insert mode. Ctrl-s sends, q in normal
 -- mode cancels. done(text) or done(nil) when cancelled
-local function write_answer(title, question, done)
+local function write_answer(title, question, done, cancel_hint)
   local width = math.min(80, vim.o.columns - 8)
   local qlines = wrap(question or "", width - 2, " ")
   local qheight = math.min(#qlines, math.max(3, vim.o.lines - 20))
@@ -494,7 +496,7 @@ local function write_answer(title, question, done)
     border = "rounded",
     title = " Your answer ",
     title_pos = "left",
-    footer = " Ctrl-s send · q (normal mode) back to the options ",
+    footer = " Ctrl-s send · q (normal mode) " .. (cancel_hint or "back to the options") .. " ",
     footer_pos = "right",
   })
   box_win = ewin
@@ -680,7 +682,7 @@ local function choose(o, done)
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
--- o = { title, text, on_goto, on_close, guard }
+-- o = { title, text, on_goto, on_close, on_reply, guard }
 local function show_text(o)
   local width = math.min(100, vim.o.columns - 8)
   local lines = vim.split(o.text, "\n", { plain = true })
@@ -695,7 +697,7 @@ local function show_text(o)
     height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width))
   end
   -- gh, a plain g would block gg
-  local footer = o.on_goto and " q close · gh heading " or " q close "
+  local footer = (o.on_reply and " r reply ·" or "") .. (o.on_goto and " q close · gh heading " or " q close ")
   local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
@@ -717,6 +719,13 @@ local function show_text(o)
     vim.keymap.set("n", "gh", function()
       if close() then
         o.on_goto()
+      end
+    end, { buffer = buf, nowait = true })
+  end
+  if o.on_reply then
+    vim.keymap.set("n", "r", function()
+      if close() then
+        o.on_reply()
       end
     end, { buffer = buf, nowait = true })
   end
@@ -864,6 +873,16 @@ local function show_result(idea, auto)
     guard = auto,
     on_goto = function()
       goto_idea(idea)
+    end,
+    -- r: answer it in place, the reply goes to that idea as an @cl; line
+    on_reply = function()
+      -- the question it ended with, the "Result:" line left out
+      local paragraphs = vim.split(vim.trim((last.text:gsub("\n%**Result:%**[^\n]*%s*$", ""))), "\n%s*\n")
+      write_answer(idea.title, vim.trim(paragraphs[#paragraphs] or ""), function(text)
+        if text then
+          reply_to(idea, text)
+        end
+      end, "cancels")
     end,
     -- lualine stops showing it as done once I closed the box
     on_close = function()
@@ -1230,6 +1249,8 @@ local function system_prompt(idea)
       .. " (usually the rest of its bullet group: details, examples, images), go with that request: read them in"
       .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
       .. " listed with a prompt were copied where you can read them: look at them with Read.",
+    '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
+      .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
     "- Match the Markdown style of the user's note.",
     '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
   }, "\n")
@@ -3114,6 +3135,66 @@ local function register_snippets()
       }
     ),
   }, { key = "claude_ideas" })
+end
+
+-- r in an answer box: the reply is a follow-up to the answer, an indented
+-- "- @cl; " under the newest run's result entry in the Claude log (the first
+-- entry with "→", the log runs newest first), after the follow-ups it
+-- already has; more lines become its wrapped lines. Without a log it goes at
+-- the end of the section. Sent right away
+reply_to = function(idea, text)
+  local sec = idea_section(idea)
+  if not sec then
+    vim.notify(idea.title .. ": its heading is gone from the note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local parts = {}
+  for line in text:gmatch("[^\n]+") do
+    if vim.trim(line) ~= "" then
+      table.insert(parts, vim.trim(line))
+    end
+  end
+  local at
+  if sec.log_row then
+    local row, found = sec.log_row + 1, false
+    while row <= sec.last do
+      local line = line_at(idea.buf, row)
+      if line:match("^[-*+]%s") then
+        if found then
+          break
+        end
+        -- this entry's own lines (not its sub-entries) hold the "→ result"?
+        local r = row
+        repeat
+          found = found or line_at(idea.buf, r):find("→", 1, true) ~= nil
+          r = r + 1
+        until r > sec.last or not line_at(idea.buf, r):match("^%s+[^-*+%s]")
+      end
+      if found then
+        at = row
+      end
+      row = row + 1
+    end
+  end
+  if at then
+    -- after the entry's last non-blank line (its wrapped lines and follow-ups)
+    while at > sec.log_row and blank(line_at(idea.buf, at)) do
+      at = at - 1
+    end
+    local lines = {}
+    for i, part in ipairs(parts) do
+      table.insert(lines, (i == 1 and "  - @cl; " or "    ") .. part)
+    end
+    api.nvim_buf_set_lines(idea.buf, at + 1, at + 1, false, lines)
+  else
+    local lines = {}
+    for i, part in ipairs(parts) do
+      table.insert(lines, (i == 1 and "- @cl; " or "  ") .. part)
+    end
+    insert_after_text(idea.buf, sec.body_first, sec.body_last, lines)
+  end
+  save_note(idea.buf)
+  dispatch(idea)
 end
 
 function M.stop()

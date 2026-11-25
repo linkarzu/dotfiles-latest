@@ -2592,9 +2592,11 @@ function M.new_section()
     return
   end
   last_new_section = vim.uv.now()
-  -- the line ;newcl was typed on goes when nothing else is on it
+  -- the line ;newcl was typed on goes when nothing else is on it, a bare
+  -- list marker ("- " when the list continued) counts as nothing
   local row = api.nvim_win_get_cursor(0)[1] - 1
-  if blank(line_at(buf, row)) then
+  local rest = line_at(buf, row):gsub("^%s*[-*+]%s*", ""):gsub("^%s*%d+[.)]%s*", ""):gsub("^%[.%]%s*", "")
+  if blank(rest) then
     api.nvim_buf_set_lines(buf, row, row + 1, false, {})
     squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
   end
@@ -2650,17 +2652,32 @@ local function register_snippets()
   if not ok then
     return
   end
+  local events = require("luasnip.util.events")
   ls.add_snippets("markdown", {
     ls.snippet(
       { trig = ";cl", name = "Claude prompt", desc = "@cl; line, <leader>aa sends it" },
       ls.text_node("@cl; ")
     ),
+    -- The heading is made in pre_expand, which only runs when the snippet is
+    -- really expanded (Ctrl-y). A function node did it before, and blink.cmp
+    -- runs those to preview the snippet while I type ";new"
     ls.snippet(
-      { trig = ";newcl", name = "New Claude idea", desc = "New H2 at the end of the note with an @cl; line" },
-      ls.function_node(function()
-        vim.schedule(M.new_section)
-        return ""
-      end, {})
+      {
+        trig = ";newcl",
+        name = "New Claude idea",
+        desc = "New H2 at the end of the note with an @cl; line",
+        docstring = "New H2 at the end of the note with an @cl; line",
+      },
+      ls.text_node(""),
+      {
+        callbacks = {
+          [-1] = {
+            [events.pre_expand] = function()
+              vim.schedule(M.new_section)
+            end,
+          },
+        },
+      }
     ),
   }, { key = "claude_ideas" })
 end

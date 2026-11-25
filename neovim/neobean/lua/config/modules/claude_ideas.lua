@@ -369,6 +369,92 @@ local function open_box(buf, width, height, title, footer)
   return box_win
 end
 
+-- A box to write my own answer in, as long as I want: the question on top,
+-- an editor under it that starts in insert mode. Ctrl-s sends, q in normal
+-- mode cancels. done(text) or done(nil) when cancelled
+local function write_answer(title, question, done)
+  local width = math.min(80, vim.o.columns - 8)
+  local qlines = wrap(question or "", width - 2, " ")
+  local qheight = math.min(#qlines, math.max(3, vim.o.lines - 20))
+  local eheight = math.max(5, math.min(12, vim.o.lines - qheight - 10))
+  local top = math.max(1, math.floor((vim.o.lines - (qheight + eheight + 4)) / 2) - 1)
+  local col = math.floor((vim.o.columns - width) / 2)
+
+  local qbuf = api.nvim_create_buf(false, true)
+  vim.bo[qbuf].bufhidden = "wipe"
+  api.nvim_buf_set_lines(qbuf, 0, -1, false, qlines)
+  vim.bo[qbuf].modifiable = false
+  local qwin = api.nvim_open_win(qbuf, false, {
+    relative = "editor",
+    row = top,
+    col = col,
+    width = width,
+    height = qheight,
+    style = "minimal",
+    border = "rounded",
+    title = " " .. title .. " ",
+    title_pos = "left",
+    focusable = false,
+  })
+  vim.wo[qwin].wrap = false
+
+  local ebuf = api.nvim_create_buf(false, true)
+  vim.bo[ebuf].bufhidden = "wipe"
+  vim.bo[ebuf].filetype = "markdown"
+  local ewin = api.nvim_open_win(ebuf, true, {
+    relative = "editor",
+    row = top + qheight + 2,
+    col = col,
+    width = width,
+    height = eheight,
+    style = "minimal",
+    border = "rounded",
+    title = " Your answer ",
+    title_pos = "left",
+    footer = " Ctrl-s send · q (normal mode) back to the options ",
+    footer_pos = "right",
+  })
+  box_win = ewin
+  vim.wo[ewin].wrap = true
+  vim.wo[ewin].linebreak = true
+  -- markdown's textwidth would break the answer into lines mid sentence,
+  -- the window wraps it on screen instead
+  vim.bo[ebuf].textwidth = 0
+
+  local finished = false
+  local function finish(text)
+    if finished then
+      return
+    end
+    finished = true
+    vim.cmd("stopinsert")
+    for _, win in ipairs({ ewin, qwin }) do
+      if api.nvim_win_is_valid(win) then
+        api.nvim_win_close(win, true)
+      end
+    end
+    done(text)
+  end
+  vim.keymap.set({ "n", "i" }, "<C-s>", function()
+    local text = vim.trim(table.concat(api.nvim_buf_get_lines(ebuf, 0, -1, false), "\n"))
+    finish(text ~= "" and text or nil)
+  end, { buffer = ebuf, nowait = true })
+  vim.keymap.set("n", "q", function()
+    finish(nil)
+  end, { buffer = ebuf, nowait = true })
+  -- closed another way (:q), same as cancelling
+  api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(ewin),
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        finish(nil)
+      end)
+    end,
+  })
+  vim.cmd("startinsert")
+end
+
 -- A box with a text and options, opened over the whole editor
 -- o = { title, text, options = { { label, description } }, multi, custom,
 -- on_goto }; done(nil) when closed for later, { label } / { labels } /
@@ -432,11 +518,12 @@ local function choose(o, done)
     local item = items[sel]
     close()
     if item.custom then
-      vim.ui.input({ prompt = o.title .. ": " }, function(text)
-        if text and vim.trim(text) ~= "" then
-          done({ custom = vim.trim(text) })
+      write_answer(o.title, o.text, function(text)
+        if text then
+          done({ custom = text })
         else
-          done(nil)
+          -- cancelled: back to the options, the question still waits
+          choose(o, done)
         end
       end)
     elseif o.multi then

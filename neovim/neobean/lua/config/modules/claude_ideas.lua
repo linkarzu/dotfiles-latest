@@ -154,10 +154,14 @@ end
 -- line or of a list item: "- @cl; ...", "1. @cl; ...", "- [ ] @cl; ..."
 local prompt_markers = { "^@claude:%s*", "^@cl;%s*" }
 
--- For a prompt line: its text after the marker, and how deep its wrapped
--- lines must be indented (deeper than a list item's "-", so the next item
--- isn't part of it). nil for any other line
-local function parse_prompt(line)
+-- "@newcl; <request>" starts a new idea: <leader>aa on it moves it under a
+-- new H2 at the end of the note, which Claude names first thing
+local new_markers = { "^@newcl;%s*" }
+
+-- For a line starting with one of the markers: its text after the marker,
+-- and how deep its wrapped lines must be indented (deeper than a list item's
+-- "-", so the next item isn't part of it). nil for any other line
+local function parse_marked(line, markers)
   local indent, rest = line:match("^(%s*)(.-)$")
   local need = #indent
   local item = rest:match("^[-*+]%s+(.*)$") or rest:match("^%d+[.)]%s+(.*)$")
@@ -165,12 +169,32 @@ local function parse_prompt(line)
     rest = item:gsub("^%[.%]%s+", "")
     need = #indent + 1
   end
-  for _, marker in ipairs(prompt_markers) do
+  for _, marker in ipairs(markers) do
     local _, e = rest:find(marker)
     if e then
-      return rest:sub(e + 1), need
+      return rest:sub(e + 1), need, #indent
     end
   end
+end
+
+-- Whether next_line still belongs to a prompt that started at indent with
+-- this need: not blank, not another prompt or heading, indented enough, and
+-- not a list item at the prompt's level (a plain "@cl;" line right above a
+-- "- call mom" bullet must not take it along)
+local function continues(next_line, need, indent)
+  if blank(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
+    return false
+  end
+  local item_indent = next_line:match("^(%s*)[-*+]%s") or next_line:match("^(%s*)%d+[.)]%s")
+  return not (item_indent and #item_indent <= indent)
+end
+
+local function parse_prompt(line)
+  return parse_marked(line, prompt_markers)
+end
+
+local function parse_new(line)
+  return parse_marked(line, new_markers)
 end
 
 local function is_prompt(line)
@@ -183,12 +207,12 @@ local function prompt_blocks(buf, sec)
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
   local i = 1
   while i <= #lines do
-    local text, need = parse_prompt(lines[i])
+    local text, need, indent = parse_prompt(lines[i])
     if text then
       local first, parts = i, { text }
       while i < #lines do
         local next_line = lines[i + 1]
-        if blank(next_line) or is_prompt(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
+        if is_prompt(next_line) or parse_new(next_line) or not continues(next_line, need, indent) then
           break
         end
         i = i + 1
@@ -1038,7 +1062,15 @@ end
 
 -- ─── running Claude ────────────────────────────────────────────────────────
 
+local new_title = "New idea"
+
 local function system_prompt(idea)
+  local naming = ""
+  if vim.startswith(idea.title, new_title) then
+    naming = "\n- Your heading is a placeholder. Before anything else, rename it with"
+      .. " mcp__ideas__rename_section_heading to a short title the user can search for later:"
+      .. " 3 to 8 words, the subject first, the words they would search for, no date, not 'New idea'."
+  end
   return table.concat({
     string.format(
       'You were summoned from the user\'s daily note in Neovim. You own the section "## %s" of %s.',
@@ -1053,7 +1085,8 @@ local function system_prompt(idea)
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
       .. " Only change your own section: never the hidden '<!-- claude ... -->' line,"
       .. " the '### Claude log', or any @claude line (Neovim moves them to the log when you finish)."
-      .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading.",
+      .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading."
+      .. naming,
     "- Your work folder is "
       .. idea.cwd
       .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
@@ -1602,11 +1635,112 @@ local function pick_conversation(path, title, done)
   end)
 end
 
+-- The @newcl; block the cursor is on: { first, last, text }, 0-based rows
+local function new_block_at_cursor(buf)
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local start = row
+  while start >= 0 do
+    local line = line_at(buf, start)
+    if parse_new(line) then
+      break
+    end
+    if blank(line) or line:match("^#") or is_prompt(line) then
+      return nil
+    end
+    start = start - 1
+  end
+  if start < 0 then
+    return nil
+  end
+  local text, need, indent = parse_new(line_at(buf, start))
+  local parts, last, count = { text }, start, api.nvim_buf_line_count(buf)
+  while last + 1 < count do
+    local next_line = line_at(buf, last + 1)
+    if is_prompt(next_line) or parse_new(next_line) or not continues(next_line, need, indent) then
+      break
+    end
+    last = last + 1
+    table.insert(parts, next_line)
+  end
+  if row > last then
+    return nil
+  end
+  return { first = start, last = last, text = vim.trim((table.concat(parts, " "):gsub("%s+", " "))) }
+end
+
+-- <leader>aa on "@newcl; <request>": pick the folder, then the request moves
+-- under a new H2 at the end of the note as its @cl; line, in a new
+-- conversation, and Claude names the heading first thing (system_prompt)
+local function new_idea(buf, block)
+  if block.text == "" then
+    vim.notify("Write what you want after @newcl;", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  -- the lines can move while the picker is open
+  local mark = api.nvim_buf_set_extmark(buf, ns_prompt, block.first, 0, {
+    end_row = block.last,
+    end_col = #line_at(buf, block.last),
+    right_gravity = false,
+    end_right_gravity = true,
+  })
+  vim.ui.select(folders(api.nvim_buf_get_name(buf)), {
+    prompt = "Where does the new idea work?",
+    snacks = keep_order,
+    format_item = function(item)
+      return item.label == "This note only" and item.label
+        or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))
+    end,
+  }, function(choice)
+    local first, last = mark_range(buf, ns_prompt, mark)
+    api.nvim_buf_del_extmark(buf, ns_prompt, mark)
+    -- cancelled: the note stays as it was
+    if not choice or not first then
+      return
+    end
+    pcall(vim.system, { "zoxide", "add", "--", choice.path })
+    api.nvim_buf_set_lines(buf, first, last + 1, false, {})
+    squeeze_blank(buf, first)
+    -- a placeholder no other heading has, Claude renames it
+    local taken = {}
+    for _, h in ipairs(headings(buf)) do
+      taken[h.title] = true
+    end
+    local title, n = new_title, 1
+    while taken[title] do
+      n = n + 1
+      title = new_title .. " " .. n
+    end
+    local session = vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")
+    -- after the last line with text, one blank line before the heading
+    local row = api.nvim_buf_line_count(buf) - 1
+    while row > 0 and blank(line_at(buf, row)) do
+      row = row - 1
+    end
+    api.nvim_buf_set_lines(buf, row + 1, -1, false, {
+      "",
+      "## " .. title,
+      string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~")),
+      "",
+      "@cl; " .. block.text,
+    })
+    conceal_meta(buf)
+    local sec = section(buf, row + 2)
+    if sec and sec.meta then
+      dispatch(idea_for(buf, sec))
+    end
+  end)
+end
+
 function M.summon()
   acknowledge()
   local buf = api.nvim_get_current_buf()
   if vim.bo[buf].filetype ~= "markdown" or api.nvim_buf_get_name(buf) == "" then
     vim.notify("Summon Claude from a heading of a markdown note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local block = new_block_at_cursor(buf)
+  if block then
+    new_idea(buf, block)
     return
   end
   local sec = section_at_cursor(buf)

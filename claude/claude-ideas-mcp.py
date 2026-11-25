@@ -117,7 +117,7 @@ TOOLS = [
     {
         "name": "rename_section_heading",
         "description": (
-            "Rename your section's H2 heading, only when the user asks for it. "
+            "Rename your section's H2 heading, only when the user asks for it or the heading is a placeholder. "
             "title is the new heading text, without the '## '."
         ),
         "inputSchema": {

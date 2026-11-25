@@ -2552,7 +2552,7 @@ function M.conversation()
   panel_show(note, target)
 end
 
--- ─── lualine and the ideas picker ──────────────────────────────────────────
+-- ─── lualine ────────────────────────────────────────────────────────────────
 
 local function shorten(text, max)
   return vim.fn.strchars(text) > max and (vim.fn.strcharpart(text, 0, max - 1) .. "…") or text
@@ -2609,60 +2609,6 @@ function M.statusline_click()
   else
     M.conversation()
   end
-end
-
--- <leader>ai: every idea in the open notes, working and waiting ones first
-function M.ideas()
-  acknowledge()
-  for _, buf in ipairs(api.nvim_list_bufs()) do
-    if api.nvim_buf_is_loaded(buf) and buf ~= panel.buf and vim.bo[buf].filetype == "markdown" then
-      for _, h in ipairs(headings(buf)) do
-        local sec = h.level == 2 and section(buf, h.row)
-        if sec and sec.meta and sec.meta.session then
-          idea_for(buf, sec)
-        end
-      end
-    end
-  end
-  local list = vim.tbl_filter(function(idea)
-    return head_row(idea) ~= nil
-  end, vim.tbl_values(ideas))
-  if #list == 0 then
-    vim.notify("No Claude ideas in the open notes", vim.log.levels.INFO, { title = "Claude" })
-    return
-  end
-  local function rank(idea)
-    if #idea_requests(idea) > 0 then
-      return 0
-    end
-    return idea.job and 1 or 2
-  end
-  table.sort(list, function(a, b)
-    if rank(a) ~= rank(b) then
-      return rank(a) < rank(b)
-    end
-    local ta, tb = a.finished or a.started or 0, b.finished or b.started or 0
-    if ta ~= tb then
-      return ta > tb
-    end
-    return a.title < b.title
-  end)
-  vim.ui.select(list, {
-    prompt = "Claude ideas",
-    format_item = function(idea)
-      return string.format(
-        "%s  %s  ·  %s",
-        idea.title,
-        idea_status(idea) or "idle",
-        vim.fn.fnamemodify(idea.note, ":t:r")
-      )
-    end,
-    snacks = keep_order,
-  }, function(idea)
-    if idea then
-      goto_idea(idea)
-    end
-  end)
 end
 
 -- ─── changes since the last run ────────────────────────────────────────────

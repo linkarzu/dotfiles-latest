@@ -289,6 +289,8 @@ end
 local function idea_status(idea)
   if #idea_requests(idea) > 0 then
     return "● question waiting", "ClaudeIdeasQuestion"
+  elseif idea.queued then
+    return "◌ queued after " .. idea.queued.after, "ClaudeIdeasSent"
   elseif idea.job then
     local text = "◐ working " .. elapsed(os.time() - idea.started)
     if idea.activity then
@@ -311,6 +313,11 @@ local function render(idea)
   end
   local text, hl = idea_status(idea)
   if not text then
+    -- nothing to show (a queued idea taken out of the queue), clear the old one
+    if idea.status_mark then
+      pcall(api.nvim_buf_del_extmark, idea.buf, ns_status, idea.status_mark)
+      idea.status_mark = nil
+    end
     return
   end
   if hl == "ClaudeIdeasQuestion" then
@@ -1311,6 +1318,37 @@ local function log_prompts(idea, summary)
   end
 end
 
+-- The repo an idea works in (git root of its folder, the folder itself
+-- outside git); ideas of one repo run one at a time
+local repo_roots = {}
+local function repo_of(cwd)
+  if not repo_roots[cwd] then
+    local root = vim.fn.systemlist({ "git", "-C", cwd, "rev-parse", "--show-toplevel" })[1]
+    repo_roots[cwd] = (vim.v.shell_error == 0 and root and root ~= "") and vim.fs.normalize(root) or cwd
+  end
+  return repo_roots[cwd]
+end
+
+-- The idea already running in that repo, if any
+local function running_in(root, except)
+  for _, other in pairs(ideas) do
+    if other ~= except and other.job and other.root == root then
+      return other
+    end
+  end
+end
+
+-- The idea that has waited longest for that repo
+local function next_queued(root)
+  local pick
+  for _, other in pairs(ideas) do
+    if other.queued and other.queued.root == root and (not pick or other.queued.at < pick.queued.at) then
+      pick = other
+    end
+  end
+  return pick
+end
+
 local function finish(idea, code, stderr)
   idea.job = nil
   idea.finished = os.time()
@@ -1341,6 +1379,14 @@ local function finish(idea, code, stderr)
   end
   render(idea)
   publish()
+
+  -- the idea waiting longest for this repo goes next, before my own new lines
+  -- (they queue behind it), so one busy idea can't keep a repo to itself
+  local waiting = idea.root and next_queued(idea.root)
+  if waiting then
+    waiting.queued = nil
+    dispatch(waiting, true)
+  end
 
   -- @claude lines written while Claude worked go out now, or once I stop typing
   local sec = ok and idea_section(idea)
@@ -1381,6 +1427,16 @@ local function claude_env()
 end
 
 dispatch = function(idea, quiet)
+  if idea.queued then
+    if not quiet then
+      vim.notify(
+        idea.title .. ": queued, starts when " .. idea.queued.after .. " finishes",
+        vim.log.levels.INFO,
+        { title = "Claude" }
+      )
+    end
+    return
+  end
   if idea.job then
     if not quiet then
       vim.notify(idea.title .. ": still working, new @claude lines go out when it finishes", vim.log.levels.INFO, {
@@ -1407,6 +1463,24 @@ dispatch = function(idea, quiet)
     vim.notify(idea.title .. ": folder not found: " .. idea.cwd, vim.log.levels.ERROR, { title = "Claude" })
     return
   end
+  -- one run per repo: another idea working there makes this one wait its turn
+  -- (finish starts it), ideas in other repos run alongside
+  local root = repo_of(idea.cwd)
+  local busy = running_in(root, idea)
+  if busy then
+    idea.queued = { root = root, after = busy.title, at = vim.uv.hrtime() }
+    render(idea)
+    publish()
+    if not quiet then
+      vim.notify(
+        idea.title .. ": queued, " .. busy.title .. " is working in the same repo",
+        vim.log.levels.INFO,
+        { title = "Claude" }
+      )
+    end
+    return
+  end
+  idea.root = root
   -- two processes on one session both write its transcript and lose messages
   local pid = open_sessions()[idea.session]
   if pid then
@@ -2572,15 +2646,22 @@ function M.statusline()
       table.insert(working, idea)
     end
   end
+  local queued = 0
+  for _, idea in pairs(ideas) do
+    if idea.queued then
+      queued = queued + 1
+    end
+  end
+  local waiting = queued > 0 and string.format(" · %d queued", queued) or ""
   if #working == 1 then
     local idea = working[1]
     local text = string.format("◐ %s %s", shorten(idea.title, 30), elapsed(os.time() - idea.started))
     if idea.activity then
       text = text .. " · " .. shorten(idea.activity, 30)
     end
-    return { text = text, kind = "working" }
+    return { text = text .. waiting, kind = "working" }
   elseif #working > 1 then
-    return { text = string.format("◐ %d working", #working), kind = "working" }
+    return { text = string.format("◐ %d working", #working) .. waiting, kind = "working" }
   end
   local newest
   for _, idea in pairs(ideas) do
@@ -2889,6 +2970,15 @@ end
 function M.stop()
   local sec = section_at_cursor(api.nvim_get_current_buf())
   local idea = sec and sec.meta and ideas[sec.meta.session]
+  if idea and idea.queued then
+    idea.queued = nil
+    render(idea)
+    publish()
+    vim.notify(idea.title .. ": taken out of the queue, its @cl lines stay unsent", vim.log.levels.INFO, {
+      title = "Claude",
+    })
+    return
+  end
   if not idea or not idea.job then
     vim.notify("No Claude working under this heading", vim.log.levels.INFO, { title = "Claude" })
     return

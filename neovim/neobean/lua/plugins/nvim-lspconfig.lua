@@ -53,6 +53,38 @@ return {
             desc = "Rename",
             has = "rename",
           },
+          -- LazyVim's <leader>sS shows the symbols in the order the server sends
+          -- them (markdown-oxide's looks random), the picker is live so snacks
+          -- never sorts it. Newest modified file first, its symbols top to bottom
+          -- Each file's mtime is cached for the life of the picker
+          {
+            "<leader>sS",
+            function()
+              local mtimes = {}
+              Snacks.picker.lsp_workspace_symbols({
+                filter = LazyVim.config.kind_filter,
+                transform = function(item)
+                  local file = item.file
+                  if type(file) ~= "string" then
+                    return item
+                  end
+                  local mtime = mtimes[file]
+                  if not mtime then
+                    local stat = vim.uv.fs_stat(file)
+                    mtime = stat and (stat.mtime.sec + stat.mtime.nsec / 1e9) or 0
+                    mtimes[file] = mtime
+                  end
+                  item.mtime = mtime
+                  item.lnum = item.pos and item.pos[1] or 0
+                  return item
+                end,
+                sort = { fields = { "mtime:desc", "file", "lnum" } },
+                matcher = { sort_empty = true },
+              })
+            end,
+            desc = "LSP Workspace Symbols (newest file first)",
+            has = "workspace/symbols",
+          },
         },
       },
       marksman = {

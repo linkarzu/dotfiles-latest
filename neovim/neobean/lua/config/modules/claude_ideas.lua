@@ -1814,7 +1814,7 @@ local function new_idea(buf, block)
       "## " .. title,
       string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~")),
       "",
-      "@cl; " .. block.text,
+      "- @cl; " .. block.text,
     })
     conceal_meta(buf)
     local sec = section(buf, row + 2)
@@ -2591,7 +2591,7 @@ function M.changes()
   )
 end
 
--- ;newcl: a new idea at the end of the note, the cursor after its "@cl; "
+-- ;newcl: a new idea at the end of the note, the cursor after its "- @cl; "
 -- to write the request (text, images, anything); <leader>aa then asks for
 -- its folder and Claude names the heading
 local last_new_section = 0
@@ -2614,8 +2614,9 @@ function M.new_section()
   while last > 0 and blank(line_at(buf, last)) do
     last = last - 1
   end
-  api.nvim_buf_set_lines(buf, last + 1, -1, false, { "", "## " .. unique_new_title(buf), "", "@cl; " })
-  api.nvim_win_set_cursor(0, { last + 5, 5 })
+  -- a bullet, the request goes on as more bullets of its group
+  api.nvim_buf_set_lines(buf, last + 1, -1, false, { "", "## " .. unique_new_title(buf), "", "- @cl; " })
+  api.nvim_win_set_cursor(0, { last + 5, 7 })
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end
@@ -2695,7 +2696,7 @@ local function register_snippets()
         desc = "New H2 at the end of the note with an @cl; line",
         docstring = vim.list_extend({
           "New '## New idea' at the end of the note, the cursor",
-          "after its @cl;. <leader>aa asks for its folder, Claude",
+          "after its '- @cl; '. <leader>aa asks for its folder, Claude",
           "names the heading.",
           "",
         }, prompt_reach),

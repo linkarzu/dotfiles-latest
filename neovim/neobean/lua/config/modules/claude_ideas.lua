@@ -21,7 +21,9 @@
 -- - Claude edits the note in this buffer, only inside its own section, through
 --   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
 --   can keep typing elsewhere in the note. It never writes the note on disk
--- - Finished prompts move to a "### Claude log" at the end of the section
+-- - Finished prompts move to a "### Claude log" at the end of the section,
+--   the newest run at the top. An indented "- @cl; ..." under a log entry
+--   is a follow-up: it's sent with the entry it answers and stays under it
 -- - Status shows after the heading, the treesitter-context header copies it
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
@@ -208,7 +210,14 @@ local function is_prompt(line)
   return parse_prompt(line) ~= nil
 end
 
--- prompts in the body: { first, last, text }
+local function squash(parts)
+  return vim.trim((table.concat(parts, " "):gsub("%s+", " ")))
+end
+
+-- prompts in the body: { first, last, text }, then the follow-ups in the
+-- Claude log: an indented "- @cl; ..." under a log entry, which also carry
+-- the entry they answer (follows) and their indent, so they stay there as
+-- its sub-entries (log_prompts). An "@cl;" at the log's top level is ignored
 local function prompt_blocks(buf, sec)
   local blocks = {}
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
@@ -225,8 +234,44 @@ local function prompt_blocks(buf, sec)
         i = i + 1
         table.insert(parts, next_line)
       end
-      text = table.concat(parts, " "):gsub("%s+", " ")
-      table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = vim.trim(text) })
+      table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = squash(parts) })
+    end
+    i = i + 1
+  end
+  if not sec.log_row then
+    return blocks
+  end
+  local top = sec.log_row + 1
+  local log = lines_of(buf, top, sec.last + 1)
+  local entry, collecting
+  i = 1
+  while i <= #log do
+    local line = log[i]
+    local text, need, indent = parse_prompt(line)
+    if text and indent > 0 and entry then
+      local first, parts = i, { text }
+      while i < #log do
+        local next_line = log[i + 1]
+        if is_prompt(next_line) or not continues(next_line, need, indent) then
+          break
+        end
+        i = i + 1
+        table.insert(parts, next_line)
+      end
+      table.insert(blocks, {
+        first = top + first - 1,
+        last = top + i - 1,
+        text = squash(parts),
+        follows = squash(entry),
+        indent = indent,
+      })
+      collecting = false
+    elseif line:match("^[-*+]%s") then
+      entry, collecting = { (line:gsub("^[-*+]%s+", "")) }, true
+    elseif collecting and not blank(line) and not line:match("^%s*[-*+]%s") then
+      table.insert(entry, line)
+    else
+      collecting = false
     end
     i = i + 1
   end
@@ -1264,53 +1309,126 @@ local function clear_inflight(idea)
   idea.inflight = {}
 end
 
--- Move the prompts that were sent to the Claude log
+-- The Claude log newest first. Logs written before 2026-11-25 run oldest
+-- first: the first time one is written to, its runs are put in reverse order
+-- (a run is the entries up to the one with the "→ result"; follow-ups move
+-- with their entry) and the hidden line gets log=newest, so it happens once
+local function newest_first(idea, sec)
+  if not (sec.meta_row and sec.meta) or sec.meta.log == "newest" then
+    return
+  end
+  if sec.log_row then
+    local top = sec.log_row + 1
+    local rows = lines_of(idea.buf, top, sec.last + 1)
+    local last = #rows
+    while last > 0 and blank(rows[last]) do
+      last = last - 1
+    end
+    local runs, run, item, own = {}, {}, nil, nil
+    local function close_item()
+      if item then
+        table.insert(run, item)
+        -- the entry's own lines, not its follow-ups' results
+        if table.concat(item, " ", 1, own):find("→", 1, true) then
+          table.insert(runs, run)
+          run = {}
+        end
+      end
+      item = nil
+    end
+    for i = 1, last do
+      local line = rows[i]
+      if line:match("^[-*+]%s") then
+        close_item()
+        item, own = { line }, 1
+      elseif item and not blank(line) then
+        table.insert(item, line)
+        if own == #item - 1 and not line:match("^%s*[-*+]%s") then
+          own = #item
+        end
+      end
+    end
+    close_item()
+    if #run > 0 then
+      table.insert(runs, run)
+    end
+    if #runs > 1 then
+      local out = { "" }
+      for r = #runs, 1, -1 do
+        for _, it in ipairs(runs[r]) do
+          vim.list_extend(out, it)
+        end
+      end
+      api.nvim_buf_set_lines(idea.buf, top, top + last, false, out)
+    end
+  end
+  local meta_line = line_at(idea.buf, sec.meta_row)
+  api.nvim_buf_set_lines(idea.buf, sec.meta_row, sec.meta_row + 1, false, {
+    (meta_line:gsub("%s*%-%->%s*$", " log=newest -->")),
+  })
+end
+
+-- Move the prompts that were sent to the Claude log, the newest run at the
+-- top; a follow-up written in the log stays under the entry it answers
 local function log_prompts(idea, summary)
-  local done = {}
+  local body, replies = {}, {}
   for _, p in ipairs(idea.inflight) do
     local first, last = mark_range(idea.buf, ns_prompt, p.mark)
     if first then
-      table.insert(done, { first = first, last = last, text = p.text })
+      local done = { first = first, last = last, text = p.text, indent = p.indent }
+      table.insert(p.follows and replies or body, done)
     end
   end
   clear_inflight(idea)
-  table.sort(done, function(a, b)
-    return a.first > b.first
-  end)
-  for _, p in ipairs(done) do
-    api.nvim_buf_set_lines(idea.buf, p.first, p.last + 1, false, {})
-    squeeze_blank(idea.buf, p.first)
-  end
-  table.sort(done, function(a, b)
+  local function by_row(a, b)
     return a.first < b.first
-  end)
-  local entries = {}
-  for i, p in ipairs(done) do
-    table.insert(
-      entries,
-      string.format("- %s %s%s", os.date("%H:%M", idea.finished), p.text, i == #done and (" → " .. summary) or "")
-    )
   end
-  if #entries == 0 then
-    return
+  table.sort(body, by_row)
+  table.sort(replies, by_row)
+  local stamp = os.date("%H:%M", idea.finished)
+  -- the log is under the body: its follow-ups first, bottom up, so the rows
+  -- above them stay put
+  for i = #replies, 1, -1 do
+    local p = replies[i]
+    local line = string.format("%s- %s %s", string.rep(" ", p.indent), stamp, p.text)
+    if i == #replies then
+      line = line .. " → " .. summary
+    end
+    api.nvim_buf_set_lines(idea.buf, p.first, p.last + 1, false, { line })
+  end
+  for i = #body, 1, -1 do
+    api.nvim_buf_set_lines(idea.buf, body[i].first, body[i].last + 1, false, {})
+    squeeze_blank(idea.buf, body[i].first)
+  end
+  local entries = {}
+  for i, p in ipairs(body) do
+    table.insert(entries, string.format("- %s %s%s", stamp, p.text, i == #body and (" → " .. summary) or ""))
   end
   local sec = idea_section(idea)
   if not sec then
     return
   end
+  newest_first(idea, sec)
+  if #entries == 0 then
+    return
+  end
+  sec = idea_section(idea)
   if sec.log_row then
-    -- right below the last entry, no blank line between entries
-    local row = sec.last
-    while row > sec.log_row and blank(line_at(idea.buf, row)) do
-      row = row - 1
-    end
-    local insert = row == sec.log_row and { "" } or {}
-    vim.list_extend(insert, entries)
-    local next_line = line_at(idea.buf, row + 1)
-    if next_line ~= nil and not blank(next_line) then
+    -- right under the heading and its blank line, no blank line between
+    -- this run and the one below
+    local row = sec.log_row + 1
+    local insert = {}
+    if blank(line_at(idea.buf, row) or "") then
+      row = row + 1
+    else
       table.insert(insert, "")
     end
-    api.nvim_buf_set_lines(idea.buf, row + 1, row + 1, false, insert)
+    vim.list_extend(insert, entries)
+    local next_line = line_at(idea.buf, row)
+    if next_line ~= nil and (blank(next_line) == false) and next_line:match("^#") then
+      table.insert(insert, "")
+    end
+    api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
   else
     local new = { log_heading, "" }
     vim.list_extend(new, entries)
@@ -1510,11 +1628,25 @@ dispatch = function(idea, quiet)
       virt_text = { { " ⇢ sent", "ClaudeIdeasSent" } },
       virt_text_pos = "eol",
     })
-    table.insert(idea.inflight, { mark = mark, text = b.text })
-    table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
+    table.insert(idea.inflight, { mark = mark, text = b.text, follows = b.follows, indent = b.indent })
+    if b.follows then
+      table.insert(
+        listed,
+        string.format(
+          '%d. (line %d, in the Claude log: read_note with whole_note=true shows it) a follow-up to the log entry "%s": %s',
+          i,
+          b.first + 1,
+          b.follows,
+          b.text
+        )
+      )
+    else
+      table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
+    end
     -- the images in it and in its group: the lines right after it up to the
-    -- first blank line, the next prompt or a heading (prompt_reach)
-    local last = blocks[i + 1] and blocks[i + 1].first - 1 or sec.body_last
+    -- first blank line, the next prompt or a heading (prompt_reach); a
+    -- follow-up in the log only has its own lines
+    local last = b.follows and b.last or (blocks[i + 1] and blocks[i + 1].first - 1 or sec.body_last)
     for row = b.last + 1, last do
       local line = line_at(idea.buf, row)
       if blank(line) or divider(line) or line:match("^#") then

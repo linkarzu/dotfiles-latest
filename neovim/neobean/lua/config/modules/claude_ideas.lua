@@ -1356,7 +1356,7 @@ dispatch = function(idea, quiet)
 
   idea.started = os.time()
   idea.status = "working"
-  idea.result, idea.result_error, idea.partial = nil, nil, ""
+  idea.result, idea.result_error, idea.partial = nil, nil, {}
   local stderr = {}
   local ok, job = pcall(vim.system, cmd, {
     cwd = idea.cwd,
@@ -1367,16 +1367,32 @@ dispatch = function(idea, quiet)
       if not data then
         return
       end
-      idea.partial = idea.partial .. data
-      for line in idea.partial:gmatch("([^\n]*)\n") do
-        local good, ev = pcall(vim.json.decode, line)
-        if good and type(ev) == "table" then
-          vim.schedule(function()
-            on_event(idea, ev)
-          end)
+      -- Only the new chunk is searched, and the unfinished line is kept in
+      -- pieces: an image Claude reads comes back as one ~1.3 MB line, and
+      -- rescanning it with a pattern for every 64 KB chunk froze Neovim
+      local start = 1
+      while true do
+        local newline = data:find("\n", start, true)
+        if not newline then
+          break
+        end
+        table.insert(idea.partial, data:sub(start, newline - 1))
+        local line = table.concat(idea.partial)
+        idea.partial = {}
+        start = newline + 1
+        -- tool results (the user records) aren't used, they hold the images
+        if not line:match('^{"type":"user"') then
+          local good, ev = pcall(vim.json.decode, line)
+          if good and type(ev) == "table" then
+            vim.schedule(function()
+              on_event(idea, ev)
+            end)
+          end
         end
       end
-      idea.partial = idea.partial:match("([^\n]*)$")
+      if start <= #data then
+        table.insert(idea.partial, data:sub(start))
+      end
     end,
     stderr = function(_, data)
       if data then

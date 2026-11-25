@@ -1769,6 +1769,125 @@ local function new_block_at_cursor(buf)
   return { first = start, last = last, text = vim.trim((table.concat(parts, " "):gsub("%s+", " "))) }
 end
 
+-- ─── new ideas go to today's daily note ────────────────────────────────────
+
+-- Today's daily note when buf is another day's daily note (same daily
+-- folder, personal or work); nil for today's note and for other notes
+local function today_note_for(buf)
+  local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
+  if not vim.fn.fnamemodify(path, ":t"):match("^%d%d%d%d%-%d%d%-%d%d") then
+    return nil
+  end
+  local daily_note = require("config.modules.daily_note")
+  local function check(dir)
+    dir = dir and vim.fs.normalize(dir)
+    if dir and vim.startswith(path, dir .. "/") then
+      local today = vim.fs.normalize(daily_note.today_path(dir))
+      return today ~= path and today or false
+    end
+  end
+  local found = check(daily_note.personal_dir)
+  if found == nil then
+    found = check(daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR"))
+  end
+  return found or nil
+end
+
+-- path relative to dir, "./" or "../" first like img-clip writes them
+local function relative_to(dir, path)
+  local a = vim.split(dir, "/", { trimempty = true })
+  local b = vim.split(path, "/", { trimempty = true })
+  local i = 1
+  while i <= #a and i <= #b and a[i] == b[i] do
+    i = i + 1
+  end
+  local parts = {}
+  for _ = i, #a do
+    table.insert(parts, "..")
+  end
+  for j = i, #b do
+    table.insert(parts, b[j])
+  end
+  local rel = table.concat(parts, "/")
+  return vim.startswith(rel, "../") and rel or ("./" .. rel)
+end
+
+-- Image links of lines moving to a note in another folder (another month),
+-- so they still point at the same files
+local function rebase_images(lines, from_dir, to_dir)
+  if from_dir == to_dir then
+    return lines
+  end
+  return vim.tbl_map(function(line)
+    return (
+      line:gsub("(!%[[^%]]*%]%()([^)%s]+)", function(prefix, target)
+        if target:match("^%a+://") or target:match("^[/~]") then
+          return prefix .. target
+        end
+        return prefix .. relative_to(to_dir, vim.fs.normalize(from_dir .. "/" .. target))
+      end)
+    )
+  end, lines)
+end
+
+-- A note in a buffer (today's is made from the daily skeleton if missing)
+local function load_note(path)
+  require("config.modules.daily_note").ensure(path)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  vim.bo[buf].buflisted = true
+  return buf
+end
+
+-- Lines at the end of a note after one blank line; the 0-based row of the first
+local function append_to_note(buf, new)
+  local row = api.nvim_buf_line_count(buf) - 1
+  while row > 0 and blank(line_at(buf, row)) do
+    row = row - 1
+  end
+  api.nvim_buf_set_lines(buf, row + 1, -1, false, vim.list_extend({ "" }, new))
+  return row + 2
+end
+
+local function save_note(buf)
+  api.nvim_buf_call(buf, function()
+    vim.cmd("silent! update")
+  end)
+end
+
+-- The note in this window on a heading, unfolded
+local function show_heading(buf, row)
+  api.nvim_win_set_buf(0, buf)
+  api.nvim_win_set_cursor(0, { row + 1, 0 })
+  vim.cmd("normal! zvzt")
+end
+
+-- A new idea in another day's daily note moves to the end of today's before
+-- its first run, the idea starts today. Returns where it is now
+local function move_to_today(buf, sec)
+  local today = today_note_for(buf)
+  if not today then
+    return buf, sec
+  end
+  local last = sec.last
+  while last > sec.head and blank(line_at(buf, last)) do
+    last = last - 1
+  end
+  local from_dir = vim.fs.dirname(api.nvim_buf_get_name(buf))
+  local lines = rebase_images(lines_of(buf, sec.head, last + 1), from_dir, vim.fs.dirname(today))
+  local target = load_note(today)
+  -- the placeholder stays unique in today's note, Claude renames it anyway
+  lines[1] = "## " .. unique_new_title(target)
+  api.nvim_buf_set_lines(buf, sec.head, last + 1, false, {})
+  squeeze_blank(buf, math.min(sec.head, api.nvim_buf_line_count(buf) - 1))
+  save_note(buf)
+  local head = append_to_note(target, lines)
+  save_note(target)
+  show_heading(target, head)
+  vim.notify("Moved to today's note, " .. vim.fn.fnamemodify(today, ":t:r"), vim.log.levels.INFO, { title = "Claude" })
+  return target, section(target, head)
+end
+
 -- <leader>aa on "@newcl; <request>": pick the folder, then the request moves
 -- under a new H2 at the end of the note as its @cl; line, in a new
 -- conversation, and Claude names the heading first thing (system_prompt)
@@ -1801,25 +1920,31 @@ local function new_idea(buf, block)
     pcall(vim.system, { "zoxide", "add", "--", choice.path })
     api.nvim_buf_set_lines(buf, first, last + 1, false, {})
     squeeze_blank(buf, first)
-    -- a placeholder no other heading has, Claude renames it
-    local title = unique_new_title(buf)
+    -- an @newcl; in another day's daily note starts its idea in today's
+    local today = today_note_for(buf)
+    local target = today and load_note(today) or buf
+    local request = rebase_images(
+      { "- @cl; " .. block.text },
+      vim.fs.dirname(api.nvim_buf_get_name(buf)),
+      vim.fs.dirname(api.nvim_buf_get_name(target))
+    )[1]
     local session = vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")
-    -- after the last line with text, one blank line before the heading
-    local row = api.nvim_buf_line_count(buf) - 1
-    while row > 0 and blank(line_at(buf, row)) do
-      row = row - 1
-    end
-    api.nvim_buf_set_lines(buf, row + 1, -1, false, {
-      "",
-      "## " .. title,
+    -- a placeholder no other heading has, Claude renames it
+    local head = append_to_note(target, {
+      "## " .. unique_new_title(target),
       string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~")),
       "",
-      "- @cl; " .. block.text,
+      request,
     })
-    conceal_meta(buf)
-    local sec = section(buf, row + 2)
+    conceal_meta(target)
+    if target ~= buf then
+      save_note(buf)
+      save_note(target)
+      show_heading(target, head)
+    end
+    local sec = section(target, head)
     if sec and sec.meta then
-      dispatch(idea_for(buf, sec))
+      dispatch(idea_for(target, sec))
     end
   end)
 end
@@ -1848,6 +1973,10 @@ function M.summon()
   if #prompt_blocks(buf, sec) == 0 then
     vim.notify("Write an @cl; line under this heading first", vim.log.levels.WARN, { title = "Claude" })
     return
+  end
+  -- a new idea written in another day's daily note starts in today's
+  if vim.startswith(sec.title, new_title) then
+    buf, sec = move_to_today(buf, sec)
   end
   -- the heading can move while the picker is open
   local mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
@@ -2591,7 +2720,8 @@ function M.changes()
   )
 end
 
--- ;newcl: a new idea at the end of the note, the cursor after its "- @cl; "
+-- ;newcl: a new idea at the end of the note (today's daily note when typed
+-- in another day's), the cursor after its "- @cl; "
 -- to write the request (text, images, anything); <leader>aa then asks for
 -- its folder and Claude names the heading
 local last_new_section = 0
@@ -2610,13 +2740,18 @@ function M.new_section()
     api.nvim_buf_set_lines(buf, row, row + 1, false, {})
     squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
   end
-  local last = api.nvim_buf_line_count(buf) - 1
-  while last > 0 and blank(line_at(buf, last)) do
-    last = last - 1
-  end
+  -- typed in another day's daily note, the idea starts in today's: I write
+  -- the request there and pasted images go to today's image folder
+  local today = today_note_for(buf)
+  local target = today and load_note(today) or buf
   -- a bullet, the request goes on as more bullets of its group
-  api.nvim_buf_set_lines(buf, last + 1, -1, false, { "", "## " .. unique_new_title(buf), "", "- @cl; " })
-  api.nvim_win_set_cursor(0, { last + 5, 7 })
+  local head = append_to_note(target, { "## " .. unique_new_title(target), "", "- @cl; " })
+  if target ~= buf then
+    save_note(buf)
+    -- insert mode (from the snippet) carries over to today's note
+    api.nvim_win_set_buf(0, target)
+  end
+  api.nvim_win_set_cursor(0, { head + 3, 7 })
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end

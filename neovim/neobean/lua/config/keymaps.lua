@@ -1103,18 +1103,39 @@ end, { desc = "[P]Reload current buffer" })
 --
 -- Paste images
 -- I tried using <C-v> but duh, that's used for visual block mode
+--
+-- img-clip puts the image link on a new line below the cursor (a linewise
+-- put), so on a "- " bullet the bullet stayed empty and the image landed
+-- under it. A one-line link now goes where the cursor is: "- " + M-a gives
+-- "- ![Image](./...)". Multi-line templates (typst's #figure) stay on their
+-- own lines. It used to reload the file with :edit! to show the image, which
+-- folded every heading again; snacks.image finds a new image on hover
 vim.keymap.set({ "n", "i" }, "<M-a>", function()
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  local line = vim.api.nvim_get_current_line()
+  -- in normal mode the cursor is on a character, the link goes after it
+  local at = vim.api.nvim_get_mode().mode:sub(1, 1) == "i" and col or math.min(#line, col + 1)
+  local count = vim.api.nvim_buf_line_count(0)
   local pasted_image = require("img-clip").paste_image()
-  if pasted_image then
-    -- "Update" saves only if the buffer has been modified since the last save
-    vim.cmd("silent! update")
-    -- Get the current line
-    local line = vim.api.nvim_get_current_line()
-    -- Move cursor to end of line
-    vim.api.nvim_win_set_cursor(0, { vim.api.nvim_win_get_cursor(0)[1], #line })
-    -- I reload the file, otherwise I cannot view the image after pasted
-    vim.cmd("edit!")
+  if not pasted_image then
+    return
   end
+  local added = vim.api.nvim_buf_line_count(0) - count
+  local link = vim.api.nvim_buf_get_lines(0, row, row + 1, false)[1]
+  if added == 1 and link and link:find("](", 1, true) then
+    vim.api.nvim_buf_set_lines(0, row, row + 1, false, {})
+    local before, after = line:sub(1, at), line:sub(at + 1)
+    -- a space between the text and the link when the text doesn't end in one
+    local space = (before ~= "" and not before:match("%s$")) and " " or ""
+    vim.api.nvim_buf_set_lines(0, row - 1, row, false, { before .. space .. link .. after })
+    local finish = #before + #space + #link
+    if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+      finish = finish - 1
+    end
+    vim.api.nvim_win_set_cursor(0, { row, finish })
+  end
+  -- "Update" saves only if the buffer has been modified since the last save
+  vim.cmd("silent! update")
 end, { desc = "[P]Paste image from system clipboard" })
 
 -------------------------------------------------------------------------------

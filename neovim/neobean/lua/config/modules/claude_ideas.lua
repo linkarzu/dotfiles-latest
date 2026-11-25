@@ -2745,8 +2745,9 @@ function M.history()
       end
       return ret
     end,
-    -- newest first also while filtering
-    sort = { fields = { "idx" } },
+    -- newest first; while filtering the best matches first (an exact "lua"
+    -- before letters scattered across a title), newest first among equals
+    sort = { fields = { "score:desc", "idx" } },
     matcher = { sort_empty = true },
     confirm = function(picker, item)
       picker:close()

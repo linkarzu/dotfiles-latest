@@ -13,8 +13,9 @@
 --   @claude: write the first draft covering tables and loops
 --
 -- - "@claude:" lines (or the shorter "@cl;", also as a list item "- @cl; ...")
---   are the prompts (a prompt runs until a blank line, or the next list item
---   for one in a list). A
+--   are the prompts. A prompt covers the lines right after it up to the first
+--   blank line, the next prompt or a heading: its bullet group, sub-bullets
+--   and images (prompt_reach, shown in the ;cl snippet). A
 --   summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
@@ -1167,9 +1168,10 @@ local function system_prompt(idea)
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
-    "- Text and images right under an @claude line, until the next @claude line or heading, are often the rest"
-      .. " of that request: read them in place with read_note. Images listed with a prompt were copied where"
-      .. " you can read them: look at them with Read.",
+    "- The lines right after an @claude line, up to the first blank line, the next @claude line or a heading"
+      .. " (usually the rest of its bullet group: details, examples, images), go with that request: read them in"
+      .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
+      .. " listed with a prompt were copied where you can read them: look at them with Read.",
     "- Match the Markdown style of the user's note.",
     '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
   }, "\n")
@@ -1430,10 +1432,12 @@ dispatch = function(idea, quiet)
     })
     table.insert(idea.inflight, { mark = mark, text = b.text })
     table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
-    -- the images in it and in the text under it, up to the next prompt or heading
+    -- the images in it and in its group: the lines right after it up to the
+    -- first blank line, the next prompt or a heading (prompt_reach)
     local last = blocks[i + 1] and blocks[i + 1].first - 1 or sec.body_last
     for row = b.last + 1, last do
-      if line_at(idea.buf, row):match("^#") then
+      local line = line_at(idea.buf, row)
+      if blank(line) or line:match("^#") then
         last = row - 1
         break
       end
@@ -2645,6 +2649,21 @@ function M.pending()
   })
 end
 
+-- What a prompt covers, shown in the completion menu for ;cl and ;newcl
+local prompt_reach = {
+  "@cl; <request>",
+  "",
+  "Covers the lines right after it, up to the first blank",
+  "line, the next @cl; or a heading: its bullet group,",
+  "sub-bullets, wrapped lines and images.",
+  "",
+  "Where it sits tells Claude what 'this' or 'the line",
+  "above' means, so an @cl; between two bullets fixes",
+  "just that spot.",
+  "",
+  "<leader>aa sends every @cl; of the H2 under the cursor.",
+}
+
 -- ;cl types "@cl; ", ;newcl starts a new idea (M.new_section), registered
 -- here like the ;livestream snippets so they go with the switch file too
 local function register_snippets()
@@ -2654,10 +2673,12 @@ local function register_snippets()
   end
   local events = require("luasnip.util.events")
   ls.add_snippets("markdown", {
-    ls.snippet(
-      { trig = ";cl", name = "Claude prompt", desc = "@cl; line, <leader>aa sends it" },
-      ls.text_node("@cl; ")
-    ),
+    ls.snippet({
+      trig = ";cl",
+      name = "Claude prompt",
+      desc = "@cl; line, <leader>aa sends it",
+      docstring = prompt_reach,
+    }, ls.text_node("@cl; ")),
     -- The heading is made in pre_expand, which only runs when the snippet is
     -- really expanded (Ctrl-y). A function node did it before, and blink.cmp
     -- runs those to preview the snippet while I type ";new"
@@ -2666,7 +2687,12 @@ local function register_snippets()
         trig = ";newcl",
         name = "New Claude idea",
         desc = "New H2 at the end of the note with an @cl; line",
-        docstring = "New H2 at the end of the note with an @cl; line",
+        docstring = vim.list_extend({
+          "New '## New idea' at the end of the note, the cursor",
+          "after its @cl;. <leader>aa asks for its folder, Claude",
+          "names the heading.",
+          "",
+        }, prompt_reach),
       },
       ls.text_node(""),
       {

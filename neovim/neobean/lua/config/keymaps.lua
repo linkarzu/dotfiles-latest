@@ -2353,6 +2353,7 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>ar", claude_ideas.result, { desc = "[P]Claude: show the last answer again" })
   vim.keymap.set("n", "<leader>al", claude_ideas.conversation, { desc = "[P]Claude: conversation sidebar" })
   vim.keymap.set("n", "<leader>ai", claude_ideas.ideas, { desc = "[P]Claude: list ideas" })
+  vim.keymap.set("n", "<leader>ad", claude_ideas.changes, { desc = "[P]Claude: changes since the last run" })
   vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Claude: stop this idea" })
 end
 

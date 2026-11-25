@@ -1203,6 +1203,9 @@ dispatch = function(idea, quiet)
     return
   end
 
+  -- the note as it was before this run, for <leader>ad
+  idea.snapshot = { lines = lines_of(idea.buf, 0, -1), at = os.time() }
+
   local listed = {}
   for i, b in ipairs(blocks) do
     local last_line = line_at(idea.buf, b.last)
@@ -1908,6 +1911,61 @@ function M.ideas()
       goto_idea(idea)
     end
   end)
+end
+
+-- ─── changes since the last run ────────────────────────────────────────────
+
+-- <leader>ad: mini.diff's overlay (what <leader>go shows for git) against the
+-- note as it was before the last run of the idea under the cursor (or the
+-- newest run in this note): added lines green, removed ones red, ]h/[h jump
+-- between changes. Again switches the note back to git. What I typed in the
+-- note since that run started shows as a change too
+function M.changes()
+  local buf = api.nvim_get_current_buf()
+  if not package.loaded["mini.diff"] then
+    vim.notify("mini.diff isn't loaded", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local MiniDiff = require("mini.diff")
+  if vim.b[buf].claude_ideas_diff then
+    MiniDiff.disable(buf)
+    vim.b[buf].minidiff_config = nil
+    vim.b[buf].claude_ideas_diff = nil
+    MiniDiff.enable(buf)
+    vim.notify("Back to git changes", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  local idea = idea_at_cursor()
+  if not (idea and idea.snapshot) then
+    idea = nil
+    for _, other in pairs(ideas) do
+      if other.buf == buf and other.snapshot and (not idea or other.snapshot.at > idea.snapshot.at) then
+        idea = other
+      end
+    end
+  end
+  if not idea then
+    vim.notify("No Claude run in this note since Neovim started", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  -- a source that never sets the reference itself, so git doesn't replace it
+  MiniDiff.disable(buf)
+  vim.b[buf].minidiff_config = { source = MiniDiff.gen_source.none() }
+  vim.b[buf].claude_ideas_diff = idea.session
+  MiniDiff.enable(buf)
+  MiniDiff.set_ref_text(buf, idea.snapshot.lines)
+  if not MiniDiff.get_buf_data(buf).overlay then
+    MiniDiff.toggle_overlay(buf)
+  end
+  vim.notify(
+    string.format(
+      "Changes since %s, before %s ran: ]h/[h jump, <leader>ad back to git",
+      os.date("%H:%M", idea.snapshot.at),
+      idea.title
+    ),
+    vim.log.levels.INFO,
+    { title = "Claude" }
+  )
 end
 
 function M.stop()

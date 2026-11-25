@@ -2183,6 +2183,13 @@ function M.summon()
     vim.notify("Summon Claude from a heading of a markdown note", vim.log.levels.WARN, { title = "Claude" })
     return
   end
+  -- Save first: saving formats the note (LazyVim's autoformat, like my
+  -- auto-save does before it writes), which indents a line I typed after an
+  -- automatic wrap under its bullet. Before auto-save gets to it, that line
+  -- sits at column 0 and falls out of its prompt
+  if vim.bo[buf].modified then
+    vim.cmd("silent! write")
+  end
   local block = new_block_at_cursor(buf)
   if block then
     new_idea(buf, block)

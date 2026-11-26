@@ -3483,11 +3483,14 @@ function _G.markdown_foldexpr()
     -- The blank line(s) at the end of the file (markdown_boundary_newlines in
     -- conform.lua leaves one) stay outside the last heading's fold, like the
     -- gap before any other heading, so a folded last section still has a
-    -- blank line under it (claude_ideas.lua draws an idea's tag and status there)
+    -- blank line under it (claude_ideas.lua draws an idea's tag and status
+    -- there). Level 0, outside every fold: the last section can end in deeper
+    -- headings (an idea's ### reports), and their level would keep the line
+    -- inside the H2's fold
     if last_heading then
       local line = #lines
       while line > last_heading.line and lines[line]:match("^%s*$") do
-        separator_levels[line] = math.max(last_heading.level - 1, 0)
+        separator_levels[line] = 0
         line = line - 1
       end
     end

@@ -1991,6 +1991,11 @@ local function draw_tags(win, buf)
       -- skip a heading hidden inside a closed parent fold
       if closed == -1 or closed == row + 1 then
         local below = closed == -1 and row + 1 or vim.fn.foldclosedend(row + 1)
+        -- past the hidden meta line: a new idea has it right under its heading
+        -- until the formatter adds a blank line between them
+        while below < count and line_at(buf, below):match(meta_pattern) do
+          below = below + 1
+        end
         local heading = line_at(buf, row)
         local indent = #(heading:match("^#+%s+") or "")
         if below < count and blank(line_at(buf, below)) and not concealed(buf, below) then
@@ -2369,7 +2374,9 @@ local function append_to_note(buf, new)
   while row > 0 and blank(line_at(buf, row)) do
     row = row - 1
   end
-  api.nvim_buf_set_lines(buf, row + 1, -1, false, vim.list_extend({ "" }, new))
+  -- ends in a blank line, as the formatter leaves a note: a folded last idea
+  -- draws its tag and status there (draw_tags) before the note is saved
+  api.nvim_buf_set_lines(buf, row + 1, -1, false, vim.list_extend(vim.list_extend({ "" }, new), { "" }))
   return row + 2
 end
 

@@ -2465,10 +2465,20 @@ local runs_shown = 3
 -- expanded = { [tool id] = true }, rows = { [row] = { kind = "header" |
 -- "tool" | "older", idea, item } }, layout = { [session] = { head, len,
 -- grow (rows below the header where the newest run gets new lines), turns } }
-local panel = { ideas = {}, open = {}, more = {}, steps = {}, states = {}, expanded = {}, rows = {}, layout = {} }
+-- The sidebar and the float (<leader>af) are both such a view; the float
+-- also has only (the session it shows) and fit (sizes it to its text)
+local function new_view()
+  return { ideas = {}, open = {}, more = {}, steps = {}, states = {}, expanded = {}, rows = {}, layout = {} }
+end
+local panel = new_view()
+local float = new_view()
+
+local function view_open(v)
+  return v.win ~= nil and api.nvim_win_is_valid(v.win)
+end
 
 local function panel_open()
-  return panel.win ~= nil and api.nvim_win_is_valid(panel.win)
+  return view_open(panel)
 end
 
 -- The idea of the H2 under the cursor, also one not summoned since Neovim
@@ -2509,8 +2519,8 @@ local function ideas_signature(list)
 end
 
 -- The idea's conversation, read the first time it's shown
-local function panel_state(idea)
-  local state = panel.states[idea.session]
+local function view_state(v, idea)
+  local state = v.states[idea.session]
   if not state then
     local path = transcript.path(idea.session)
     if not path then
@@ -2518,7 +2528,7 @@ local function panel_state(idea)
     end
     state = transcript.new(path)
     transcript.update(state)
-    panel.states[idea.session] = state
+    v.states[idea.session] = state
   end
   return state
 end
@@ -2532,16 +2542,16 @@ end
 
 -- Each header's status after its title, redrawn on its own every tick so a
 -- running timer doesn't redraw the conversations
-local function panel_status()
-  if not panel_open() then
+local function view_status(v)
+  if not view_open(v) then
     return
   end
-  api.nvim_buf_clear_namespace(panel.buf, ns_panel_status, 0, -1)
-  for row, r in pairs(panel.rows) do
+  api.nvim_buf_clear_namespace(v.buf, ns_panel_status, 0, -1)
+  for row, r in pairs(v.rows) do
     if r.kind == "header" then
       local text, hl = idea_status(r.idea)
       if text then
-        api.nvim_buf_set_extmark(panel.buf, ns_panel_status, row - 1, 0, {
+        api.nvim_buf_set_extmark(v.buf, ns_panel_status, row - 1, 0, {
           virt_text = { { "  " .. text, hl } },
           virt_text_pos = "eol",
         })
@@ -2573,8 +2583,8 @@ end
 
 -- keep = leave the view alone (Enter on a tool call). Otherwise the cursor
 -- stays on the same text of the idea it's in while lines come in above it
-local function panel_render(keep)
-  if not panel_open() then
+local function view_render(v, keep)
+  if not view_open(v) then
     return
   end
   local lines, hls, rows, layout = {}, {}, {}, {}
@@ -2615,7 +2625,7 @@ local function panel_render(keep)
         answer_lines(item.answers[1])
       end
     else
-      local open = panel.expanded[item.id]
+      local open = v.expanded[item.id]
       push(
         (open and "▾ " or "▸ ") .. item.label .. (item.is_error and "  (failed)" or ""),
         item.is_error and "ClaudeIdeasError" or "Comment"
@@ -2633,27 +2643,27 @@ local function panel_render(keep)
     end
   end
 
-  if #panel.ideas == 0 then
+  if #v.ideas == 0 then
     push("No Claude ideas in this note yet", "Comment")
   end
-  for i, idea in ipairs(panel.ideas) do
+  for i, idea in ipairs(v.ideas) do
     if i > 1 then
       push("")
     end
-    local open = panel.open[idea.session]
+    local open = v.open[idea.session]
     push(string.format("## %s %s · %s", open and "▾" or "▸", idea.title, vim.fn.fnamemodify(idea.cwd, ":t")))
     rows[#lines] = { kind = "header", idea = idea }
     local entry = { head = #lines, len = 0, grow = nil, turns = 0 }
     layout[idea.session] = entry
     if open then
-      local state = panel_state(idea)
+      local state = view_state(v, idea)
       local turns = panel_turns(state and state.items or {})
       entry.turns = #turns
       push("")
       if #turns == 0 then
         push("Nothing yet, the conversation shows here once Claude starts on it", "Comment")
       end
-      local more = panel.more[idea.session]
+      local more = v.more[idea.session]
       local oldest = more and 1 or math.max(1, #turns - runs_shown + 1)
       for t = #turns, oldest, -1 do
         if t < #turns then
@@ -2684,7 +2694,7 @@ local function panel_render(keep)
           push_item(answer)
         end
         if #steps > 0 then
-          local open = panel.steps[turn[1]]
+          local open = v.steps[turn[1]]
           if open == nil then
             open = running
           end
@@ -2731,12 +2741,12 @@ local function panel_render(keep)
     end
   end
 
-  local buf, win = panel.buf, panel.win
+  local buf, win = v.buf, v.win
   local cursor = api.nvim_win_get_cursor(win)
   local view = api.nvim_win_call(win, vim.fn.winsaveview)
   -- which idea the cursor is in, and how far below its header
   local anchor
-  for session, old in pairs(panel.layout) do
+  for session, old in pairs(v.layout) do
     if cursor[1] >= old.head and cursor[1] <= old.head + old.len then
       anchor = { session = session, offset = cursor[1] - old.head, old = old }
     end
@@ -2753,6 +2763,10 @@ local function panel_render(keep)
       hl_group = hl,
       priority = 200,
     })
+  end
+  -- the float grows and shrinks with its text
+  if v.fit then
+    v.fit()
   end
 
   local new = anchor and layout[anchor.session]
@@ -2773,70 +2787,90 @@ local function panel_render(keep)
   api.nvim_win_call(win, function()
     vim.fn.winrestview(view)
   end)
-  panel.rows, panel.layout = rows, layout
-  panel_status()
+  v.rows, v.layout = rows, layout
+  view_status(v)
 end
 
--- The note's ideas again when it changed, new messages of the open ideas,
--- and the status after every header, twice a second
-local function panel_tick()
-  if not panel_open() then
-    if panel.timer then
-      panel.timer:stop()
-      panel.timer:close()
-      panel.timer = nil
+-- The note's ideas again when it changed (the float: only its own, a renamed
+-- heading too), new messages of the open ideas, and the status after every
+-- header, twice a second
+local function view_tick(v)
+  if not view_open(v) then
+    if v.timer then
+      v.timer:stop()
+      v.timer:close()
+      v.timer = nil
     end
     return
   end
   local changed = false
-  if api.nvim_buf_is_valid(panel.note) then
-    local tick = api.nvim_buf_get_changedtick(panel.note)
-    if tick ~= panel.note_tick then
-      panel.note_tick = tick
-      local list = note_ideas(panel.note)
+  if api.nvim_buf_is_valid(v.note) then
+    local tick = api.nvim_buf_get_changedtick(v.note)
+    if tick ~= v.note_tick then
+      v.note_tick = tick
+      local list = note_ideas(v.note)
+      if v.only then
+        list = vim.tbl_filter(function(idea)
+          return idea.session == v.only
+        end, list)
+        -- its heading half typed over: keep showing it
+        if #list == 0 then
+          list = v.ideas
+        end
+      end
       local sig = ideas_signature(list)
-      if sig ~= panel.sig then
-        panel.ideas, panel.sig, changed = list, sig, true
+      if sig ~= v.sig then
+        v.ideas, v.sig, changed = list, sig, true
       end
     end
   end
-  for _, idea in ipairs(panel.ideas) do
-    if panel.open[idea.session] then
-      local state = panel.states[idea.session]
+  for _, idea in ipairs(v.ideas) do
+    if v.open[idea.session] then
+      local state = v.states[idea.session]
       if state then
         changed = transcript.update(state) or changed
-      elseif panel_state(idea) then
+      elseif view_state(v, idea) then
         -- a new conversation got its transcript
         changed = true
       end
     end
   end
   if changed then
-    panel_render()
+    view_render(v)
   else
-    panel_status()
+    view_status(v)
+  end
+end
+
+local function view_timer(v)
+  if not v.timer then
+    v.timer = vim.uv.new_timer()
+    v.timer:start(500, 500, vim.schedule_wrap(function()
+      view_tick(v)
+    end))
   end
 end
 
 -- The idea whose header or conversation the cursor is on
-local function panel_idea_at_cursor()
-  local row = api.nvim_win_get_cursor(panel.win)[1]
-  for _, idea in ipairs(panel.ideas) do
-    local l = panel.layout[idea.session]
+local function view_idea_at_cursor(v)
+  local row = api.nvim_win_get_cursor(v.win)[1]
+  for _, idea in ipairs(v.ideas) do
+    local l = v.layout[idea.session]
     if l and row >= l.head and row <= l.head + l.len then
       return idea
     end
   end
 end
 
-local function panel_buffer()
-  if panel.buf and api.nvim_buf_is_valid(panel.buf) then
-    return panel.buf
+-- The view's buffer, made the first time, with Enter, gh and q in it
+local function view_buffer(v, name, what)
+  if v.buf and api.nvim_buf_is_valid(v.buf) then
+    return v.buf
   end
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
   -- not a file name, so nothing treats it as a note in the cwd
-  api.nvim_buf_set_name(buf, "claude://conversation")
+  api.nvim_buf_set_name(buf, name)
   -- Its own filetype with markdown colors from treesitter: as filetype
   -- markdown my LSPs, heading folds, render-markdown and auto-save all
   -- reacted to every redraw of thousands of lines and froze Neovim
@@ -2847,44 +2881,69 @@ local function panel_buffer()
     vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, desc = desc })
   end
   map("<CR>", function()
-    local r = panel.rows[api.nvim_win_get_cursor(0)[1]]
+    local r = v.rows[api.nvim_win_get_cursor(0)[1]]
     if not r then
       return
     end
     if r.kind == "header" then
-      panel.open[r.idea.session] = not panel.open[r.idea.session] or nil
-      panel_render()
+      v.open[r.idea.session] = not v.open[r.idea.session] or nil
+      view_render(v)
     elseif r.kind == "older" then
-      panel.more[r.idea.session] = not panel.more[r.idea.session] or nil
-      panel_render(true)
+      v.more[r.idea.session] = not v.more[r.idea.session] or nil
+      view_render(v, true)
     elseif r.kind == "steps" then
-      panel.steps[r.turn] = not r.open
-      panel_render(true)
+      v.steps[r.turn] = not r.open
+      view_render(v, true)
     else
-      panel.expanded[r.item.id] = not panel.expanded[r.item.id] or nil
-      panel_render(true)
+      v.expanded[r.item.id] = not v.expanded[r.item.id] or nil
+      view_render(v, true)
     end
   end, "[P]Claude: show or hide a conversation, its steps, older runs or a tool call")
-  map("zk", function()
-    panel.open = {}
-    panel_render()
-  end, "[P]Claude: hide every conversation, headers only")
-  map("zu", function()
-    for _, idea in ipairs(panel.ideas) do
-      panel.open[idea.session] = true
-    end
-    panel_render()
-  end, "[P]Claude: show every conversation")
   map("q", function()
     api.nvim_win_close(0, true)
-  end, "[P]Claude: close the sidebar")
+  end, "[P]Claude: close the " .. what)
   map("gh", function()
-    local idea = panel_idea_at_cursor()
+    local idea = view_idea_at_cursor(v)
     if idea then
       goto_idea(idea)
     end
   end, "[P]Claude: go to this idea's heading")
-  panel.buf = buf
+  v.buf = buf
+  return buf
+end
+
+local function view_options(win)
+  for option, value in pairs({
+    wrap = true,
+    linebreak = true,
+    number = false,
+    relativenumber = false,
+    signcolumn = "no",
+    foldcolumn = "0",
+    statuscolumn = "",
+    spell = false,
+    cursorline = false,
+    foldenable = false,
+  }) do
+    vim.wo[win][option] = value
+  end
+end
+
+local function panel_buffer()
+  local first = not (panel.buf and api.nvim_buf_is_valid(panel.buf))
+  local buf = view_buffer(panel, "claude://conversation", "sidebar")
+  if first then
+    vim.keymap.set("n", "zk", function()
+      panel.open = {}
+      view_render(panel)
+    end, { buffer = buf, nowait = true, desc = "[P]Claude: hide every conversation, headers only" })
+    vim.keymap.set("n", "zu", function()
+      for _, idea in ipairs(panel.ideas) do
+        panel.open[idea.session] = true
+      end
+      view_render(panel)
+    end, { buffer = buf, nowait = true, desc = "[P]Claude: show every conversation" })
+  end
   return buf
 end
 
@@ -2909,23 +2968,10 @@ local function panel_show(note, idea)
       win = -1,
       width = math.min(70, math.floor(vim.o.columns * 0.4)),
     })
-    for option, value in pairs({
-      wrap = true,
-      linebreak = true,
-      number = false,
-      relativenumber = false,
-      signcolumn = "no",
-      foldcolumn = "0",
-      statuscolumn = "",
-      spell = false,
-      winfixwidth = true,
-      cursorline = false,
-      foldenable = false,
-    }) do
-      vim.wo[panel.win][option] = value
-    end
+    view_options(panel.win)
+    vim.wo[panel.win].winfixwidth = true
   end
-  panel_render()
+  view_render(panel)
   local entry = idea and panel.layout[idea.session]
   if entry then
     api.nvim_win_call(panel.win, function()
@@ -2933,10 +2979,7 @@ local function panel_show(note, idea)
     end)
   end
   panel_winbar()
-  if not panel.timer then
-    panel.timer = vim.uv.new_timer()
-    panel.timer:start(500, 500, vim.schedule_wrap(panel_tick))
-  end
+  view_timer(panel)
   -- the cursor goes along, q (or <leader>al there) closes it and goes back
   api.nvim_set_current_win(panel.win)
 end
@@ -2982,6 +3025,84 @@ function M.conversation()
     return
   end
   panel_show(note, target)
+end
+
+-- <leader>af: only the idea under the cursor, its conversation in a float in
+-- the middle of the screen, live like the sidebar (same Enter and gh). q or
+-- Esc closes it, so does leaving it or <leader>af again
+function M.float()
+  acknowledge()
+  if view_open(float) then
+    api.nvim_win_close(float.win, true)
+    return
+  end
+  local idea = idea_at_cursor()
+  if not idea then
+    vim.notify("Not in a Claude idea, put the cursor under its H2", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  local note = api.nvim_get_current_buf()
+  float.note, float.only = note, idea.session
+  float.note_tick = api.nvim_buf_get_changedtick(note)
+  float.ideas = { idea }
+  float.sig = ideas_signature(float.ideas)
+  float.open = { [idea.session] = true }
+  float.layout = {}
+  -- messages that came in while it was closed
+  if float.states[idea.session] then
+    transcript.update(float.states[idea.session])
+  end
+  local first = not (float.buf and api.nvim_buf_is_valid(float.buf))
+  local buf = view_buffer(float, "claude://idea", "float")
+  if first then
+    vim.keymap.set("n", "<Esc>", function()
+      api.nvim_win_close(0, true)
+    end, { buffer = buf, nowait = true, desc = "[P]Claude: close the float" })
+    -- it's a glance: going to another window closes it
+    api.nvim_create_autocmd("WinLeave", {
+      buffer = buf,
+      callback = function()
+        local win = float.win
+        vim.schedule(function()
+          if win and api.nvim_win_is_valid(win) and api.nvim_get_current_win() ~= win then
+            api.nvim_win_close(win, true)
+          end
+        end)
+      end,
+    })
+  end
+  local width = math.min(100, math.floor(vim.o.columns * 0.8))
+  local max_height = math.floor((vim.o.lines - vim.o.cmdheight) * 0.8)
+  local function place(height)
+    return {
+      relative = "editor",
+      width = width,
+      height = height,
+      row = math.floor((vim.o.lines - vim.o.cmdheight - height) / 2) - 1,
+      col = math.floor((vim.o.columns - width) / 2),
+    }
+  end
+  local config = place(max_height)
+  config.border = "rounded"
+  config.title = " Claude idea "
+  config.title_pos = "center"
+  config.footer = " Enter show/hide · gh heading · q close "
+  config.footer_pos = "center"
+  float.win = api.nvim_open_win(buf, true, config)
+  view_options(float.win)
+  float.fit = function()
+    if not view_open(float) then
+      return
+    end
+    local height = api.nvim_win_text_height(float.win, {}).all
+    height = math.max(3, math.min(max_height, height))
+    if height ~= api.nvim_win_get_height(float.win) then
+      api.nvim_win_set_config(float.win, place(height))
+    end
+  end
+  view_render(float)
+  api.nvim_win_set_cursor(float.win, { 1, 0 })
+  view_timer(float)
 end
 
 -- ─── lualine ────────────────────────────────────────────────────────────────
@@ -3538,7 +3659,7 @@ end
 M._finish = finish
 M._panel = panel
 M._panel_render = function(keep)
-  panel_render(keep)
+  view_render(panel, keep)
 end
 M._start_server = function()
   start_server()

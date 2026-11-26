@@ -353,7 +353,13 @@ local function idea_status(idea)
   elseif idea.status == "done" then
     return "✓ done " .. os.date("%H:%M", idea.finished), "ClaudeIdeasDone"
   elseif idea.status == "pending" then
-    return "◷ pending " .. os.date("%H:%M", idea.finished), "ClaudeIdeasPending"
+    local text = "◷ pending " .. os.date("%H:%M", idea.finished)
+    local why = idea.pending_why or ""
+    if why ~= "" then
+      -- what's left, as in its Claude log entry, shortened to fit on the heading
+      text = text .. " · " .. (vim.fn.strchars(why) > 40 and vim.fn.strcharpart(why, 0, 39) .. "…" or why)
+    end
+    return text, "ClaudeIdeasPending"
   elseif idea.status == "error" then
     return "✗ failed " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
   elseif idea.status == "stopped" then
@@ -1387,6 +1393,11 @@ local function is_pending(summary)
   return summary:lower():match("^pending%f[%A]") ~= nil
 end
 
+-- What's left of a pending run: its "Pending: ..." result without the word
+local function pending_why(summary)
+  return is_pending(summary) and vim.trim(summary:sub(8):gsub("^%s*:", "")) or nil
+end
+
 local function clear_inflight(idea)
   for _, p in ipairs(idea.inflight) do
     pcall(api.nvim_buf_del_extmark, idea.buf, ns_prompt, p.mark)
@@ -1609,6 +1620,7 @@ local function finish(idea, code, stderr)
       summary = "Pending: the run ended with its writer lock still held"
     end
     idea.status = is_pending(summary) and "pending" or "done"
+    idea.pending_why = pending_why(summary)
     log_prompts(idea, summary)
     local text = idea.result or "Done"
     if lock then
@@ -2004,6 +2016,7 @@ local function restore_status(buf)
         local summary = vim.trim(best.text:match("→%s*(.*)$") or "")
         local t = os.date("*t")
         idea.status = is_pending(summary) and "pending" or "done"
+        idea.pending_why = pending_why(summary)
         idea.finished = os.time({ year = t.year, month = t.month, day = t.day, hour = best.hh, min = best.mm })
         render(idea)
       end

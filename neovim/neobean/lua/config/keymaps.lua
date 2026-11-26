@@ -2407,6 +2407,8 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>at", claude_ideas.pending, { desc = "[P]Claude: prompts not sent yet" })
   vim.keymap.set("n", "<leader>ah", claude_ideas.history, { desc = "[P]Claude: ideas, latest first" })
   vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Claude: stop this idea" })
+  vim.keymap.set("n", "<leader>aA", claude_ideas.archive_all, { desc = "[P]Claude: archive every done idea" })
+  vim.keymap.set("n", "<leader>au", claude_ideas.archive_toggle, { desc = "[P]Claude: archive or unarchive this idea" })
   vim.keymap.set("n", "<leader>an", function()
     claude_ideas.new_section({ keymap = true })
   end, { desc = "[P]Claude: new idea (like ;newcl)" })

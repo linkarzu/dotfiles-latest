@@ -36,6 +36,9 @@
 --   reads
 -- - Claude can rename its own heading when I ask it to (the hidden line and
 --   the head extmark keep the idea attached)
+-- - Done ideas move to an archive file next to the note with <leader>aA (all
+--   of them) or <leader>au (this one, or back from the archive file), see
+--   "archive" below. <leader>ah still lists them, tagged archived
 
 local M = {}
 
@@ -2570,6 +2573,235 @@ local function move_to_today(buf, sec)
   return target, section(target, head)
 end
 
+-- ─── archive ───────────────────────────────────────────────────────────────
+--
+-- Finished ideas clutter the daily note, so they move to an archive file next
+-- to it (2026-11-26-Thursday-archive.md), the same folder so image links
+-- still work. Their hidden line goes with them, so <leader>ah still finds
+-- them (tagged archived). <leader>aA archives every done idea of the note,
+-- <leader>au archives the idea under the cursor, or in the archive file puts
+-- it back at the end of its note. A new @cl; in an archived idea moves it
+-- back before it runs (M.summon), live work is always in the daily note
+
+local archive_suffix = "-archive.md"
+
+local function is_archive(path)
+  return vim.endswith(path, archive_suffix)
+end
+
+local function archive_of(note)
+  return note:gsub("%.md$", "") .. archive_suffix
+end
+
+local function note_of(archive)
+  return archive:sub(1, -#archive_suffix - 1) .. ".md"
+end
+
+-- The idea's section in a note by its session, wherever its heading is now
+local function find_section(buf, session)
+  for _, h in ipairs(headings(buf)) do
+    local sec = h.level == 2 and section(buf, h.row)
+    if sec and sec.meta and sec.meta.session == session then
+      return sec
+    end
+  end
+end
+
+-- Why an idea can't move now, nil when it can. all: only done ones
+local function cant_move(buf, sec, all)
+  local idea = ideas[sec.meta.session]
+  if idea and (idea.job or idea.queued) then
+    return "running"
+  elseif idea and #idea_requests(idea) > 0 then
+    return "question waiting"
+  elseif #prompt_blocks(buf, sec) > 0 then
+    return "@cl; lines not sent"
+  elseif all and not (idea and idea.status == "done") then
+    return "not done"
+  end
+end
+
+-- Takes the section out of the note, its lines without the trailing blanks
+local function cut_section(buf, sec)
+  local last = sec.last
+  while last > sec.head and blank(line_at(buf, last)) do
+    last = last - 1
+  end
+  local lines = lines_of(buf, sec.head, last + 1)
+  api.nvim_buf_set_lines(buf, sec.head, last + 1, false, {})
+  squeeze_blank(buf, math.min(sec.head, api.nvim_buf_line_count(buf) - 1))
+  return lines
+end
+
+-- The ideas known to Neovim follow their sections to the other note, the
+-- head extmark left behind would point at whatever moved into its row
+local function follow(sessions, from, to)
+  for _, session in ipairs(sessions) do
+    local idea = ideas[session]
+    local sec = find_section(to, session)
+    if idea and sec then
+      if idea.head_mark and api.nvim_buf_is_valid(idea.buf) then
+        pcall(api.nvim_buf_del_extmark, idea.buf, ns_head, idea.head_mark)
+      end
+      idea.head_mark = nil
+      idea_for(to, sec)
+      render(idea)
+    end
+  end
+  conceal_meta(from)
+  conceal_meta(to)
+end
+
+local function load_archive(note)
+  local path = archive_of(note)
+  if vim.fn.filereadable(path) == 0 then
+    vim.fn.writefile({ "# " .. vim.fn.fnamemodify(path, ":t:r"), "" }, path)
+  end
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  return buf
+end
+
+-- Moves the sections (the note's order) to the end of the archive file
+local function archive_sections(buf, secs)
+  local note = api.nvim_buf_get_name(buf)
+  local archive = load_archive(note)
+  local moved, sessions = {}, {}
+  table.sort(secs, function(a, b)
+    return a.head > b.head
+  end)
+  -- bottom up, so the rows above don't shift
+  for _, sec in ipairs(secs) do
+    table.insert(moved, 1, cut_section(buf, sec))
+    table.insert(sessions, sec.meta.session)
+  end
+  local lines = {}
+  for i, block in ipairs(moved) do
+    if i > 1 then
+      table.insert(lines, "")
+    end
+    vim.list_extend(lines, block)
+  end
+  append_to_note(archive, lines)
+  save_note(archive)
+  save_note(buf)
+  follow(sessions, buf, archive)
+end
+
+-- Puts the archived section back at the end of its daily note, returns the
+-- note's buffer and the section there
+local function unarchive_section(archive, sec)
+  local path = api.nvim_buf_get_name(archive)
+  local note_path = note_of(path)
+  local note = vim.fn.bufadd(note_path)
+  vim.fn.bufload(note)
+  local lines = rebase_images(cut_section(archive, sec), vim.fs.dirname(path), vim.fs.dirname(note_path))
+  append_to_note(note, lines)
+  save_note(note)
+  save_note(archive)
+  follow({ sec.meta.session }, archive, note)
+  return note, find_section(note, sec.meta.session)
+end
+
+-- The archive file goes once its last idea is back in the note
+local function drop_if_empty(archive, note)
+  for _, h in ipairs(headings(archive)) do
+    if h.level == 2 then
+      return
+    end
+  end
+  for _, win in ipairs(vim.fn.win_findbuf(archive)) do
+    api.nvim_win_set_buf(win, note)
+  end
+  vim.fn.delete(api.nvim_buf_get_name(archive))
+  pcall(api.nvim_buf_delete, archive, { force = true })
+end
+
+-- Unarchives and shows the idea in its note, nil when it can't move
+local function unarchive(archive, sec)
+  local why = cant_move(archive, sec, false)
+  -- an archived idea with new @cl; lines goes back to run them
+  if why and why ~= "@cl; lines not sent" then
+    vim.notify(sec.title .. ": " .. why, vim.log.levels.WARN, { title = "Claude" })
+    return nil
+  end
+  local note, moved = unarchive_section(archive, sec)
+  if not moved then
+    return nil
+  end
+  show_heading(note, moved.head)
+  drop_if_empty(archive, note)
+  return note, moved
+end
+
+-- <leader>aA: every done idea of this note to its archive file
+function M.archive_all()
+  local buf = api.nvim_get_current_buf()
+  local path = api.nvim_buf_get_name(buf)
+  if vim.bo[buf].filetype ~= "markdown" or path == "" or is_archive(path) then
+    vim.notify("Archive from a daily note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  if vim.bo[buf].modified then
+    vim.cmd("silent! write")
+  end
+  restore_status(buf)
+  local secs, kept = {}, 0
+  for _, h in ipairs(headings(buf)) do
+    local sec = h.level == 2 and section(buf, h.row)
+    if sec and sec.meta and sec.meta.session then
+      if cant_move(buf, sec, true) then
+        kept = kept + 1
+      else
+        table.insert(secs, sec)
+      end
+    end
+  end
+  if #secs == 0 then
+    vim.notify("No done ideas to archive", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  archive_sections(buf, secs)
+  vim.notify(
+    string.format(
+      "Archived %d idea%s to %s%s",
+      #secs,
+      #secs == 1 and "" or "s",
+      vim.fn.fnamemodify(archive_of(path), ":t"),
+      kept > 0 and string.format(", %d not done stay", kept) or ""
+    ),
+    vim.log.levels.INFO,
+    { title = "Claude" }
+  )
+end
+
+-- <leader>au: the idea under the cursor to the archive, or back to its note
+-- when I'm in the archive file
+function M.archive_toggle()
+  local buf = api.nvim_get_current_buf()
+  local sec = section_at_cursor(buf)
+  if not sec or not (sec.meta and sec.meta.session) then
+    vim.notify("Put the cursor under an idea's H2", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  if vim.bo[buf].modified then
+    vim.cmd("silent! write")
+  end
+  if is_archive(api.nvim_buf_get_name(buf)) then
+    if unarchive(buf, sec) then
+      vim.notify("Unarchived " .. sec.title, vim.log.levels.INFO, { title = "Claude" })
+    end
+    return
+  end
+  local why = cant_move(buf, sec, false)
+  if why then
+    vim.notify(sec.title .. ": " .. why .. ", not archived", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  archive_sections(buf, { sec })
+  vim.notify("Archived " .. sec.title, vim.log.levels.INFO, { title = "Claude" })
+end
+
 -- <leader>aa on "@newcl; <request>": pick the folder, then the request moves
 -- under a new H2 at the end of the note as its @cl; line, in a new
 -- conversation, and Claude names the heading first thing (system_prompt)
@@ -2656,6 +2888,13 @@ function M.summon()
     return
   end
   if sec.meta and sec.meta.session then
+    -- an archived idea runs back in its daily note
+    if is_archive(api.nvim_buf_get_name(buf)) then
+      buf, sec = unarchive(buf, sec)
+      if not buf then
+        return
+      end
+    end
     dispatch(idea_for(buf, sec))
     return
   end
@@ -3629,6 +3868,8 @@ function M.history()
           at = stat and stat.mtime.sec or 0,
           note = vim.fn.fnamemodify(file, ":t:r"),
           folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
+          session = meta.session,
+          archived = is_archive(file),
           status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
         })
       end
@@ -3642,7 +3883,7 @@ function M.history()
     return a.at > b.at
   end)
   for _, item in ipairs(items) do
-    item.text = table.concat({ item.title, item.note, item.folder }, " ")
+    item.text = table.concat({ item.title, item.note, item.folder, item.archived and "archived" or nil }, " ")
   end
   Snacks.picker({
     title = "Claude ideas",
@@ -3654,11 +3895,37 @@ function M.history()
         { item.title, "Title" },
         { "  ·  " .. item.note .. "  ·  " .. item.folder, "Comment" },
       }
+      if item.archived then
+        table.insert(ret, { "  archived", "ClaudeIdeasArchived" })
+      end
       if item.status then
         table.insert(ret, { "  " .. item.status, "ClaudeIdeasWorking" })
       end
       return ret
     end,
+    -- <c-u> puts an archived idea back in its daily note and opens it there
+    actions = {
+      unarchive = function(picker, item)
+        if not item then
+          return
+        end
+        if not item.archived then
+          vim.notify(item.title .. " isn't archived", vim.log.levels.INFO, { title = "Claude" })
+          return
+        end
+        picker:close()
+        local buf = vim.fn.bufadd(item.file)
+        vim.fn.bufload(buf)
+        local sec = find_section(buf, item.session)
+        if sec then
+          api.nvim_win_set_buf(0, buf)
+          if unarchive(buf, sec) then
+            vim.notify("Unarchived " .. sec.title, vim.log.levels.INFO, { title = "Claude" })
+          end
+        end
+      end,
+    },
+    win = { input = { keys = { ["<c-u>"] = { "unarchive", mode = { "n", "i" } } } } },
     -- newest first; while filtering the best matches first (an exact "lua"
     -- before letters scattered across a title), newest first among equals
     sort = { fields = { "score:desc", "idx" } },
@@ -3826,6 +4093,7 @@ function M.setup()
     ClaudeIdeasError = "DiagnosticError",
     ClaudeIdeasSent = "Comment",
     ClaudeIdeasRepo = "Comment",
+    ClaudeIdeasArchived = "DiagnosticHint",
     ClaudeIdeasYouHead = "Title",
     ClaudeIdeasYou = "Special",
   }) do

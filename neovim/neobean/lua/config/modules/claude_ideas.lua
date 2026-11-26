@@ -25,10 +25,9 @@
 -- - Finished prompts move to a "### Claude log" at the end of the section,
 --   the newest run at the top. An indented "- @cl; ..." under a log entry
 --   is a follow-up: it's sent with the entry it answers and stays under it
--- - Status shows after the heading, the treesitter-context header copies it.
---   The heading also starts with a dimmed tag naming its folder (the last
---   part of cwd=). Both are inline virtual text, the kind Neovim still draws
---   on a closed fold ("eol" text is hidden there)
+-- - A dimmed tag naming its folder (the last part of cwd=) and the status go
+--   on the blank line under the heading, folded or not (draw_tags), so the
+--   heading stays plain. With no blank line there they go on the heading
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
 --   and no other box or picker is open. q leaves a question for <leader>aq,
@@ -52,6 +51,9 @@ local ns_head = api.nvim_create_namespace("claude_ideas_head")
 local ns_prompt = api.nvim_create_namespace("claude_ideas_prompt")
 local ns_meta = api.nvim_create_namespace("claude_ideas_meta")
 local ns_repo = api.nvim_create_namespace("claude_ideas_repo")
+local ns_tags = api.nvim_create_namespace("claude_ideas_tags")
+-- buf -> { [ns_repo mark on an idea's H2] = folder name }
+local repo_tags = {}
 
 -- session id -> idea { session, cwd, model, buf, note, title, head_mark,
 -- status, started, finished, activity, job, inflight, result, partial }
@@ -367,29 +369,18 @@ local function idea_status(idea)
   end
 end
 
+-- The idea's status is drawn with its folder tag by the decoration provider
+-- (see draw_tags), this keeps the text and asks for a redraw
 local function render(idea)
-  local row = head_row(idea)
-  if not row then
+  if not api.nvim_buf_is_valid(idea.buf) then
     return
   end
   local text, hl = idea_status(idea)
-  if not text then
-    -- nothing to show (a queued idea taken out of the queue), clear the old one
-    if idea.status_mark then
-      pcall(api.nvim_buf_del_extmark, idea.buf, ns_status, idea.status_mark)
-      idea.status_mark = nil
-    end
-    return
-  end
-  if hl == "ClaudeIdeasQuestion" then
+  if text and hl == "ClaudeIdeasQuestion" then
     text = text .. "  <leader>aq"
   end
-  -- inline at the end of the heading, not "eol": a folded heading still shows it
-  idea.status_mark = api.nvim_buf_set_extmark(idea.buf, ns_status, row, #line_at(idea.buf, row), {
-    id = idea.status_mark,
-    virt_text = { { "  " .. text, hl } },
-    virt_text_pos = "inline",
-  })
+  idea.status_text, idea.status_hl = text, hl
+  pcall(api.nvim__redraw, { buf = idea.buf, valid = false })
 end
 
 -- ─── kitty tab dot ─────────────────────────────────────────────────────────
@@ -1929,6 +1920,7 @@ local function conceal_meta(buf)
   end
   api.nvim_buf_clear_namespace(buf, ns_meta, 0, -1)
   api.nvim_buf_clear_namespace(buf, ns_repo, 0, -1)
+  repo_tags[buf] = {}
   local lines = lines_of(buf, 0, -1)
   for i, line in ipairs(lines) do
     local meta_text = line:match(meta_pattern)
@@ -1945,15 +1937,129 @@ local function conceal_meta(buf)
         local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
         -- on the H2's render-markdown background (Headline2Bg), the tag's own
         -- group only sets the text color
-        api.nvim_buf_set_extmark(buf, ns_repo, h - 1, #lines[h]:match("^##%s+"), {
-          virt_text = { { folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
-          virt_text_pos = "inline",
-          right_gravity = false,
-        })
+        -- only an anchor on the heading, draw_tags shows it
+        local mark = api.nvim_buf_set_extmark(buf, ns_repo, h - 1, 0, {})
+        repo_tags[buf][mark] = folder
       end
     end
   end
 end
+
+-- A line hidden by conceal_lines (the meta line, gapless fold spacing)
+local function concealed(buf, row)
+  for _, m in ipairs(api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, 0 }, { details = true })) do
+    if m[4].conceal_lines then
+      return true
+    end
+  end
+  return false
+end
+
+-- Each idea's folder tag and status go on the blank line right under its H2
+-- as I see it: the line after the heading when the section is open, the gap
+-- line before the next heading when it's folded. Which one depends on the
+-- window's folds, so it's worked out on every redraw (ephemeral extmarks from
+-- a decoration provider, no fold event needed). With no blank line there
+-- (the last idea in the note, gapless spacing) they go on the heading itself,
+-- as inline text, which Neovim still draws on a closed fold. Inline text
+-- can't be ephemeral, so those are real extmarks, set after the redraw when
+-- they change (ns_tag_head)
+local ns_tag_head = api.nvim_create_namespace("claude_ideas_tag_head")
+local head_tags = {} -- buf -> what's on the headings now, to skip unchanged
+local function draw_tags(win, buf)
+  local items = {}
+  for _, m in ipairs(api.nvim_buf_get_extmarks(buf, ns_repo, 0, -1, {})) do
+    local folder = repo_tags[buf] and repo_tags[buf][m[1]]
+    if folder then
+      items[m[2]] = { folder = folder }
+    end
+  end
+  for _, idea in pairs(ideas) do
+    if idea.buf == buf and idea.status_text then
+      local row = head_row(idea)
+      if row then
+        items[row] = items[row] or {}
+        items[row].text, items[row].hl = idea.status_text, idea.status_hl
+      end
+    end
+  end
+  local count = api.nvim_buf_line_count(buf)
+  local on_heading = {}
+  api.nvim_win_call(win, function()
+    for row, item in pairs(items) do
+      local closed = vim.fn.foldclosed(row + 1)
+      -- skip a heading hidden inside a closed parent fold
+      if closed == -1 or closed == row + 1 then
+        local below = closed == -1 and row + 1 or vim.fn.foldclosedend(row + 1)
+        local heading = line_at(buf, row)
+        local indent = #(heading:match("^#+%s+") or "")
+        if below < count and blank(line_at(buf, below)) and not concealed(buf, below) then
+          local chunks = { { string.rep(" ", indent) } }
+          if item.folder then
+            table.insert(chunks, { item.folder, "ClaudeIdeasRepo" })
+          end
+          if item.text then
+            table.insert(chunks, { (item.folder and " · " or "") .. item.text, item.hl })
+          end
+          api.nvim_buf_set_extmark(buf, ns_tags, below, 0, {
+            ephemeral = true,
+            virt_text = chunks,
+            virt_text_pos = "overlay",
+          })
+        else
+          table.insert(on_heading, { row = row, indent = indent, width = #heading, item = item })
+        end
+      end
+    end
+  end)
+  -- one window decides what goes on the headings (the current one, else the
+  -- first showing the note), so two windows folded differently don't keep
+  -- redrawing each other
+  local cur = api.nvim_get_current_win()
+  if win ~= (api.nvim_win_get_buf(cur) == buf and cur or vim.fn.win_findbuf(buf)[1]) then
+    return
+  end
+  table.sort(on_heading, function(x, y)
+    return x.row < y.row
+  end)
+  local key = vim.inspect(on_heading)
+  if head_tags[buf] == key then
+    return
+  end
+  head_tags[buf] = key
+  vim.schedule(function()
+    if not api.nvim_buf_is_valid(buf) then
+      return
+    end
+    api.nvim_buf_clear_namespace(buf, ns_tag_head, 0, -1)
+    for _, h in ipairs(on_heading) do
+      if h.item.folder then
+        -- on the H2's render-markdown background (Headline2Bg), the tag's own
+        -- group only sets the text color
+        pcall(api.nvim_buf_set_extmark, buf, ns_tag_head, h.row, h.indent, {
+          virt_text = { { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
+          virt_text_pos = "inline",
+          right_gravity = false,
+        })
+      end
+      if h.item.text then
+        pcall(api.nvim_buf_set_extmark, buf, ns_tag_head, h.row, h.width, {
+          virt_text = { { "  " .. h.item.text, h.item.hl } },
+          virt_text_pos = "inline",
+        })
+      end
+    end
+  end)
+end
+
+api.nvim_set_decoration_provider(ns_tags, {
+  on_win = function(_, win, buf)
+    if repo_tags[buf] then
+      pcall(draw_tags, win, buf)
+    end
+    return false
+  end,
+})
 
 local function idea_for(buf, sec)
   local session = sec.meta.session

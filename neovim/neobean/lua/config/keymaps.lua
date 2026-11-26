@@ -3468,11 +3468,26 @@ function _G.markdown_foldexpr()
     local heading_levels = {}
     local separator_levels = {}
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local last_heading
     for _, heading in ipairs(get_markdown_heading_list(buf, false) or {}) do
       heading_levels[heading.line] = heading.level
+      if not last_heading or heading.line > last_heading.line then
+        last_heading = heading
+      end
       local line = heading.line - 1
       while line >= 1 and lines[line]:match("^%s*$") do
         separator_levels[line] = math.max(heading.level - 1, 0)
+        line = line - 1
+      end
+    end
+    -- The blank line(s) at the end of the file (markdown_boundary_newlines in
+    -- conform.lua leaves one) stay outside the last heading's fold, like the
+    -- gap before any other heading, so a folded last section still has a
+    -- blank line under it (claude_ideas.lua draws an idea's tag and status there)
+    if last_heading then
+      local line = #lines
+      while line > last_heading.line and lines[line]:match("^%s*$") do
+        separator_levels[line] = math.max(last_heading.level - 1, 0)
         line = line - 1
       end
     end

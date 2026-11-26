@@ -1470,6 +1470,23 @@ local function log_prompts(idea, summary)
   end
   table.sort(body, by_row)
   table.sort(replies, by_row)
+  -- the lines that go with a prompt (its images and bullet group, up to the
+  -- first blank line, a --- line, the next prompt or a heading) move with it,
+  -- nested under its log entry, so they aren't left in the body by themselves
+  local body_last = (idea_section(idea) or {}).body_last or -1
+  for _, p in ipairs(body) do
+    p.extra = {}
+    local row = p.last + 1
+    while row <= body_last do
+      local line = line_at(idea.buf, row)
+      if not line or blank(line) or divider(line) or line:match("^#") or is_prompt(line) or parse_new(line) then
+        break
+      end
+      table.insert(p.extra, "  " .. line)
+      row = row + 1
+    end
+    p.last = row - 1
+  end
   local stamp = os.date("%H:%M", idea.finished)
   -- the log is under the body: its follow-ups first, bottom up, so the rows
   -- above them stay put
@@ -1488,6 +1505,7 @@ local function log_prompts(idea, summary)
   local entries = {}
   for i, p in ipairs(body) do
     table.insert(entries, string.format("- %s %s%s", stamp, p.text, i == #body and (" → " .. summary) or ""))
+    vim.list_extend(entries, p.extra)
   end
   local sec = idea_section(idea)
   if not sec then
@@ -1947,6 +1965,50 @@ local function idea_for(buf, sec)
   idea.head_mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
   ideas[session] = idea
   return idea
+end
+
+-- After a restart Neovim no longer knows how each idea's last run ended, so
+-- its status comes from the Claude log: the newest entry with a "→ result"
+-- (any level, a follow-up can be newer than the entries above it) gives the
+-- time, and a result that starts with "Pending:" shows as pending
+local function restore_status(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  for _, h in ipairs(headings(buf)) do
+    local sec = h.level == 2 and section(buf, h.row)
+    local known = sec and sec.meta and sec.meta.session and ideas[sec.meta.session]
+    if sec and sec.meta and sec.meta.session and sec.log_row and not (known and (known.status or known.job)) then
+      local best
+      local item
+      local function close()
+        if item and item.text:find("→", 1, true) and (not best or item.time > best.time) then
+          best = item
+        end
+      end
+      for _, line in ipairs(lines_of(buf, sec.log_row + 1, sec.last + 1)) do
+        local hh, mm, rest = line:match("^%s*[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
+        if hh then
+          close()
+          item = { time = tonumber(hh) * 60 + tonumber(mm), hh = tonumber(hh), mm = tonumber(mm), text = rest }
+        elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
+          item.text = item.text .. " " .. vim.trim(line)
+        else
+          close()
+          item = nil
+        end
+      end
+      close()
+      if best then
+        local idea = idea_for(buf, sec)
+        local summary = vim.trim(best.text:match("→%s*(.*)$") or "")
+        local t = os.date("*t")
+        idea.status = is_pending(summary) and "pending" or "done"
+        idea.finished = os.time({ year = t.year, month = t.month, day = t.day, hour = best.hh, min = best.mm })
+        render(idea)
+      end
+    end
+  end
 end
 
 local function folders(note)
@@ -3376,9 +3438,18 @@ function M.setup()
       vim.defer_fn(function()
         pending[ev.buf] = nil
         conceal_meta(ev.buf)
+        restore_status(ev.buf)
       end, 200)
     end,
   })
+  -- this module loads after the first note is already on screen (keymaps run
+  -- on VeryLazy), so its BufWinEnter has passed: draw its tags and status now
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf):match("%.md$") then
+      conceal_meta(buf)
+      restore_status(buf)
+    end
+  end
   api.nvim_create_autocmd("FocusGained", {
     group = group,
     callback = function()

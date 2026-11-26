@@ -3291,48 +3291,6 @@ function M.conversation()
   panel_show(note, target)
 end
 
--- Trying a backdrop behind the float (a terminal can't blur): a window over
--- the whole editor just under the float. "dim" is black at winblend 60, the
--- text behind gets darker (cells get a solid color, so the wallpaper goes);
--- "clear" has no background, the text behind goes and only the wallpaper
--- shows. b in the float cycles off, dim and clear
-local backdrop_modes = { "dim", "clear", "off" }
-local backdrop_mode = "dim"
-
-local function open_backdrop(over)
-  if backdrop_mode == "off" then
-    return
-  end
-  api.nvim_set_hl(0, "ClaudeIdeasBackdropDim", { bg = "#000000" })
-  api.nvim_set_hl(0, "ClaudeIdeasBackdropClear", {})
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  local win = api.nvim_open_win(buf, false, {
-    relative = "editor",
-    row = 0,
-    col = 0,
-    width = vim.o.columns,
-    height = vim.o.lines,
-    style = "minimal",
-    border = "none",
-    focusable = false,
-    zindex = (api.nvim_win_get_config(over).zindex or 50) - 1,
-  })
-  local dim = backdrop_mode == "dim"
-  vim.wo[win].winhighlight = "Normal:" .. (dim and "ClaudeIdeasBackdropDim" or "ClaudeIdeasBackdropClear")
-  vim.wo[win].winblend = dim and 60 or 0
-  api.nvim_create_autocmd("WinClosed", {
-    pattern = tostring(over),
-    once = true,
-    callback = function()
-      if api.nvim_win_is_valid(win) then
-        api.nvim_win_close(win, true)
-      end
-    end,
-  })
-  return win
-end
-
 -- <leader>af: only the idea under the cursor, its conversation in a float in
 -- the middle of the screen, live like the sidebar (same Enter and gh). q or
 -- Esc closes it, so does leaving it or <leader>af again
@@ -3392,25 +3350,9 @@ function M.float()
   config.border = "rounded"
   config.title = " Claude idea "
   config.title_pos = "center"
-  config.footer = " Enter show/hide · gh heading · b backdrop · q close "
+  config.footer = " Enter show/hide · gh heading · q close "
   config.footer_pos = "center"
   float.win = api.nvim_open_win(buf, true, config)
-  float.backdrop = open_backdrop(float.win)
-  if first then
-    vim.keymap.set("n", "b", function()
-      for i, mode in ipairs(backdrop_modes) do
-        if mode == backdrop_mode then
-          backdrop_mode = backdrop_modes[i % #backdrop_modes + 1]
-          break
-        end
-      end
-      if float.backdrop and api.nvim_win_is_valid(float.backdrop) then
-        api.nvim_win_close(float.backdrop, true)
-      end
-      float.backdrop = open_backdrop(float.win)
-      vim.notify("Backdrop: " .. backdrop_mode, vim.log.levels.INFO, { title = "Claude" })
-    end, { buffer = buf, nowait = true, desc = "[P]Claude: cycle the float backdrop (dim, clear, off)" })
-  end
   view_options(float.win)
   float.fit = function()
     if not view_open(float) then

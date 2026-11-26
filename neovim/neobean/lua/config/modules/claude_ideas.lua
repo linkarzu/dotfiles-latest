@@ -3095,12 +3095,21 @@ end
 -- ;newcl: a new idea at the end of the note (today's daily note when typed
 -- in another day's), the cursor after its "- @cl; "
 -- to write the request (text, images, anything); <leader>aa then asks for
--- its folder and Claude names the heading
+-- its folder and Claude names the heading. <leader>an does the same from
+-- normal mode (opts.keymap): no typed line to remove, and it says so when the
+-- buffer isn't markdown instead of doing nothing
 local last_new_section = 0
-function M.new_section()
+function M.new_section(opts)
+  opts = opts or {}
   local buf = api.nvim_get_current_buf()
+  if vim.bo[buf].filetype ~= "markdown" then
+    if opts.keymap then
+      vim.notify("New idea only in a markdown note", vim.log.levels.WARN, { title = "Claude" })
+    end
+    return
+  end
   -- a snippet's function can run twice, one heading per ;newcl
-  if vim.bo[buf].filetype ~= "markdown" or vim.uv.now() - last_new_section < 1000 then
+  if vim.uv.now() - last_new_section < 1000 then
     return
   end
   last_new_section = vim.uv.now()
@@ -3108,7 +3117,7 @@ function M.new_section()
   -- list marker ("- " when the list continued) counts as nothing
   local row = api.nvim_win_get_cursor(0)[1] - 1
   local rest = line_at(buf, row):gsub("^%s*[-*+]%s*", ""):gsub("^%s*%d+[.)]%s*", ""):gsub("^%[.%]%s*", "")
-  if blank(rest) then
+  if not opts.keymap and blank(rest) then
     api.nvim_buf_set_lines(buf, row, row + 1, false, {})
     squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
   end

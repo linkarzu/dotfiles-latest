@@ -34,24 +34,35 @@ agent_windows() {
   fi
 
   # OpenCode publishes opencode_* user vars from opencode/plugins/sketchybar-status.ts
-  # and Claude Code publishes claude_* user vars from claude/hooks/sketchybar-status.sh
+  # and Claude Code publishes claude_* user vars from claude/hooks/sketchybar-status.sh.
+  # neobean's claude_ideas.lua publishes claude_ideas_* on the Neovim window of
+  # the daily note for the Claude runs it starts there (kind ideas, CL), with
+  # claude_ideas_title naming the idea, the vars stay after Neovim quits so
+  # nvim has to be running too
   "$kitty_bin" @ --to "unix:${socket}" ls 2>/dev/null | jq '
     def number: try tonumber catch 0;
     def agent_kind:
-      [.foreground_processes[]?.cmdline[0]? | select(type == "string") | split("/")[-1]]
-      | if any(. == "opencode") then "opencode" elif any(. == "claude") then "claude" else "" end;
+      [.foreground_processes[]?.cmdline[0]? | select(type == "string") | split("/")[-1]] as $exes
+      | if any($exes[]; . == "opencode") then "opencode"
+        elif any($exes[]; . == "claude") then "claude"
+        elif any($exes[]; . == "nvim") and (.user_vars | has("claude_ideas_busy")) then "ideas"
+        else "" end;
     [
       .[] as $os
       | $os.tabs[] as $tab
       | $tab.windows[]?
       | (agent_kind) as $kind
       | select($kind != "")
-      | (if $kind == "claude" then "claude" else "opencode" end) as $var
+      | ({claude: "claude", ideas: "claude_ideas"}[$kind] // "opencode") as $var
       | {
           id,
           kind: $kind,
-          kind_label: (if $kind == "claude" then "CC" else "OC" end),
-          title: (.title // (if $kind == "claude" then "Claude Code" else "OpenCode" end)),
+          kind_label: ({claude: "CC", ideas: "CL"}[$kind] // "OC"),
+          title: (
+            if $kind == "ideas" then ((.user_vars.claude_ideas_title // "") | if . == "" then "Claude ideas" else . end)
+            else (.title // (if $kind == "claude" then "Claude Code" else "OpenCode" end))
+            end
+          ),
           session_name: (.session_name // ""),
           cwd: (.env.PWD // .cwd // ""),
           focused: (($os.is_focused // false) and ($tab.is_focused // false) and (.is_focused // false)),
@@ -64,6 +75,7 @@ agent_windows() {
         }
       | .opencode_title = (
           if .kind == "claude" then (.title | sub("^[^[:alnum:][:space:]]+[[:space:]]+"; ""))
+          elif .kind == "ideas" then .title
           else (.title | sub("^OC[[:space:]]*\\|[[:space:]]*"; ""))
           end
         )
@@ -97,7 +109,12 @@ focus_window() {
 
   socket="$(kitty_socket)"
   session_name="$(jq -r '.session_name' <<<"$window")"
-  if [[ "$(jq -r '.kind' <<<"$window")" == "claude" ]]; then
+  if [[ "$(jq -r '.kind' <<<"$window")" == "ideas" ]]; then
+    # Neovim owns claude_ideas_*: a question clears once I answer it, a done
+    # or error after two seconds on the note, and the question box opens by
+    # itself when the window gets focus
+    :
+  elif [[ "$(jq -r '.kind' <<<"$window")" == "claude" ]]; then
     "$kitty_bin" @ --to "unix:${socket}" set-user-vars --match "id:${window_id}" \
       claude_waiting=0 claude_reason=none
   else

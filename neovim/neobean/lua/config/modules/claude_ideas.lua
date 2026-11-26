@@ -57,6 +57,7 @@ local server, server_path
 local ticker
 local focused = true
 local unseen -- "done" or "error" finished while kitty showed another window
+local unseen_title -- the idea that finished unseen, named in SketchyBar's row
 -- the answer box or text box on screen, only one at a time
 local box_win
 -- boxes waiting to open by themselves, oldest first: { req = } or { idea = }
@@ -379,6 +380,10 @@ end
 
 -- ─── kitty tab dot ─────────────────────────────────────────────────────────
 
+-- The same vars put this Neovim window in SketchyBar's agent popup
+-- (kitty/scripts/kitty-opencode-sessions.sh lists it as a CL row), with
+-- claude_ideas_title naming the idea that needs me, finished or is working.
+-- SketchyBar is told right away, as the Claude Code hook does
 local published
 local function publish()
   -- a question or answer shows in lualine now, not on its next 1 s refresh
@@ -389,18 +394,24 @@ local function publish()
   if not wid or not pid then
     return
   end
-  local busy, waiting, reason = 0, 0, "none"
+  local busy, waiting, reason, title = 0, 0, "none", nil
   for _, idea in pairs(ideas) do
     if idea.job then
       busy = 1
+      title = title or idea.title
     end
   end
   if #requests > 0 then
-    waiting, reason = 1, "question"
+    waiting, reason, title = 1, "question", requests[1].idea.title
   elseif unseen then
-    waiting, reason = 1, unseen
+    waiting, reason, title = 1, unseen, unseen_title or title
   end
-  local vars = { "claude_ideas_busy=" .. busy, "claude_ideas_waiting=" .. waiting, "claude_ideas_reason=" .. reason }
+  local vars = {
+    "claude_ideas_busy=" .. busy,
+    "claude_ideas_waiting=" .. waiting,
+    "claude_ideas_reason=" .. reason,
+    "claude_ideas_title=" .. (title or ""),
+  }
   local key = table.concat(vars, " ")
   if key == published then
     return
@@ -408,12 +419,14 @@ local function publish()
   published = key
   local cmd = { kitty_bin, "@", "--to", "unix:/tmp/kitty-" .. pid, "set-user-vars", "--match", "id:" .. wid }
   vim.list_extend(cmd, vars)
-  pcall(vim.system, cmd, { text = true })
+  pcall(vim.system, cmd, { text = true }, function()
+    pcall(vim.system, { "/opt/homebrew/bin/sketchybar", "--trigger", "opencode_update" })
+  end)
 end
 
 local function acknowledge()
   if unseen then
-    unseen = nil
+    unseen, unseen_title = nil, nil
     publish()
   end
 end
@@ -1515,6 +1528,7 @@ local function finish(idea, code, stderr)
   end
   if not focused then
     unseen = ok and "done" or "error"
+    unseen_title = idea.title
   end
   render(idea)
   publish()
@@ -3289,7 +3303,7 @@ function M.setup()
           idea.job:kill(15)
         end
       end
-      requests, unseen, queue = {}, nil, {}
+      requests, unseen, unseen_title, queue = {}, nil, nil, {}
       for _, idea in pairs(ideas) do
         idea.job = nil
       end

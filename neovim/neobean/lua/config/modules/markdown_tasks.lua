@@ -297,6 +297,49 @@ function M.toggle_done(opts)
   return true
 end
 
+-- Put lines at the top of the "## Daily Note" heading of daily_buf, right
+-- below the heading's blank line, so the newest task goes first with no blank
+-- lines between tasks. Adds the heading at the end if the note has none.
+-- Returns the 0-based row of the first inserted line
+local function insert_daily_lines(daily_buf, chunk)
+  local daily_heading = "## Daily Note"
+  local daily_lines = vim.api.nvim_buf_get_lines(daily_buf, 0, -1, false)
+  local insert_at = nil
+  for i, line in ipairs(daily_lines) do
+    if line:match("^" .. vim.pesc(daily_heading) .. "%s*$") then
+      insert_at = i
+      if daily_lines[i + 1] == "" then
+        insert_at = i + 1
+      end
+      break
+    end
+  end
+  local new_lines = vim.deepcopy(chunk)
+  local first_row
+  if not insert_at then
+    -- No heading, add it at the end of the note
+    local prefix = { daily_heading, "" }
+    if #daily_lines > 0 and daily_lines[#daily_lines] ~= "" then
+      table.insert(prefix, 1, "")
+    end
+    new_lines = vim.list_extend(prefix, new_lines)
+    insert_at = #daily_lines
+    if insert_at == 1 and daily_lines[1] == "" then
+      insert_at = 0
+    end
+    first_row = insert_at + #prefix
+  else
+    -- Keep a blank line before anything below that is not another list item
+    local below = daily_lines[insert_at + 1]
+    if below and below ~= "" and not below:match("^%s*%-") then
+      table.insert(new_lines, "")
+    end
+    first_row = insert_at
+  end
+  vim.api.nvim_buf_set_lines(daily_buf, insert_at, insert_at, false, new_lines)
+  return first_row
+end
+
 -- Move the task at opts.file/opts.line (or the cursor) to the top of the
 -- "## Daily Note" heading in today's daily note, creating the note if needed.
 -- The newest moved task goes first, right below the heading's blank line, with
@@ -306,7 +349,6 @@ function M.move_to_daily(opts)
   if not context then
     return false
   end
-  local daily_heading = "## Daily Note"
   local daily_note = require("config.modules.daily_note")
   local daily_path = daily_note.today_path(daily_note.dir_for_cwd())
   local buf = context.buf
@@ -361,37 +403,7 @@ function M.move_to_daily(opts)
   vim.api.nvim_buf_set_lines(buf, chunk_start, chunk_end + 1, false, {})
 
   -- Insert it below the heading, skipping the blank line after the heading
-  local daily_lines = vim.api.nvim_buf_get_lines(daily_buf, 0, -1, false)
-  local insert_at = nil
-  for i, line in ipairs(daily_lines) do
-    if line:match("^" .. vim.pesc(daily_heading) .. "%s*$") then
-      insert_at = i
-      if daily_lines[i + 1] == "" then
-        insert_at = i + 1
-      end
-      break
-    end
-  end
-  local new_lines = vim.deepcopy(chunk)
-  if not insert_at then
-    -- No heading, add it at the end of the note
-    local prefix = { daily_heading, "" }
-    if #daily_lines > 0 and daily_lines[#daily_lines] ~= "" then
-      table.insert(prefix, 1, "")
-    end
-    new_lines = vim.list_extend(prefix, new_lines)
-    insert_at = #daily_lines
-    if insert_at == 1 and daily_lines[1] == "" then
-      insert_at = 0
-    end
-  else
-    -- Keep a blank line before anything below that is not another list item
-    local below = daily_lines[insert_at + 1]
-    if below and below ~= "" and not below:match("^%s*%-") then
-      table.insert(new_lines, "")
-    end
-  end
-  vim.api.nvim_buf_set_lines(daily_buf, insert_at, insert_at, false, new_lines)
+  insert_daily_lines(daily_buf, chunk)
 
   save_buffer(buf)
   if daily_buf ~= buf then
@@ -399,6 +411,27 @@ function M.move_to_daily(opts)
   end
   restore_view(context.win)
   vim.notify("Moved to " .. vim.fn.fnamemodify(daily_path, ":t:r"), vim.log.levels.INFO)
+  return true
+end
+
+-- Open today's daily note (work or personal by cwd, created if needed), add an
+-- empty "- [ ] " task on top of the "## Daily Note" tasks and start typing it.
+-- The newest task goes first, no blank lines between tasks. <M-t> stays the
+-- way to turn a line into a task in place
+function M.new_daily_task()
+  local daily_note = require("config.modules.daily_note")
+  local daily_path = daily_note.today_path(daily_note.dir_for_cwd())
+  if not daily_note.ensure(daily_path) then
+    vim.notify("Could not create daily note: " .. daily_path, vim.log.levels.ERROR)
+    return false
+  end
+  vim.cmd("stopinsert")
+  vim.cmd("edit " .. vim.fn.fnameescape(daily_path))
+  local row = insert_daily_lines(vim.api.nvim_get_current_buf(), { "- [ ] " })
+  vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+  -- Open the fold the task landed in so it is visible while typing
+  pcall(vim.cmd, "normal! zv")
+  vim.cmd("startinsert!")
   return true
 end
 

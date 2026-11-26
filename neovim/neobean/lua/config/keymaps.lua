@@ -3725,6 +3725,12 @@ vim.keymap.set("n", "<leader>td", function()
   end
 end, { desc = "[P]TODO toggle item done or not" })
 
+-- New task on top of the "## Daily Note" tasks of today's daily note, opens the
+-- note and leaves me typing it. <M-t> is for tasks I add inline
+vim.keymap.set("n", "<leader>tn", function()
+  require("config.modules.markdown_tasks").new_daily_task()
+end, { desc = "[P]New task in today's daily note" })
+
 -- HACK: Create table of contents in neovim with markdown-toc
 -- https://youtu.be/BVyrXsZ_ViA
 --

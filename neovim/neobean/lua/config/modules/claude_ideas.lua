@@ -3929,7 +3929,9 @@ function M.history()
     -- newest first; while filtering the best matches first (an exact "lua"
     -- before letters scattered across a title), newest first among equals
     sort = { fields = { "score:desc", "idx" } },
-    matcher = { sort_empty = true },
+    -- frecency (on for every picker in plugins/snacks.lua) adds to the score
+    -- of ideas in notes I open often, which put them above newer ones
+    matcher = { sort_empty = true, frecency = false },
     confirm = function(picker, item)
       picker:close()
       if item then

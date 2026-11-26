@@ -1552,6 +1552,25 @@ local function next_queued(root)
   return pick
 end
 
+-- The writer lock (obs-meeting-manager scripts/issue-workflow-lock.sh) this run
+-- took in its repo and never released: the run ended while its work was still
+-- going (claude -p exits when Claude ends its reply, even with an agent or a
+-- render still running), so the idea is not done. The lock's path, or nil.
+local function lock_left(idea)
+  if not idea.root or not idea.started then
+    return nil
+  end
+  local out = vim.fn.systemlist({ "git", "-C", idea.root, "rev-parse", "--path-format=absolute", "--git-common-dir" })
+  if vim.v.shell_error ~= 0 or not out[1] then
+    return nil
+  end
+  local lock = out[1] .. "/opencode-issue-workflow-main.lock"
+  local stat = vim.uv.fs_stat(lock)
+  if stat and stat.type == "directory" and stat.mtime.sec >= idea.started then
+    return lock
+  end
+end
+
 local function finish(idea, code, stderr)
   idea.job = nil
   idea.finished = os.time()
@@ -1567,9 +1586,18 @@ local function finish(idea, code, stderr)
     clear_inflight(idea)
   elseif ok then
     local summary = summary_of(idea.result)
+    local lock = lock_left(idea)
+    if lock then
+      summary = "Pending: the run ended with its writer lock still held"
+    end
     idea.status = is_pending(summary) and "pending" or "done"
     log_prompts(idea, summary)
-    idea.last = { text = idea.result or "Done", at = idea.finished, pending = idea.status == "pending" }
+    local text = idea.result or "Done"
+    if lock then
+      text = "⚠ The run ended but the writer lock it took is still held (" .. lock
+        .. "): its work isn't finished. Run the idea again to finish it and release the lock.\n\n" .. text
+    end
+    idea.last = { text = text, at = idea.finished, pending = idea.status == "pending" }
     enqueue({ idea = idea })
   else
     idea.status = "error"

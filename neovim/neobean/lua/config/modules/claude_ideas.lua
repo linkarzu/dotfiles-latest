@@ -1913,8 +1913,10 @@ local function conceal_meta(buf)
       if hashes then
         local cwd = parse_meta(meta_text).cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
         local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
+        -- on the H2's render-markdown background (Headline2Bg), the tag's own
+        -- group only sets the text color
         api.nvim_buf_set_extmark(buf, ns_repo, h - 1, #lines[h]:match("^##%s+"), {
-          virt_text = { { folder, "ClaudeIdeasRepo" }, { " ", "" } },
+          virt_text = { { folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
           virt_text_pos = "inline",
           right_gravity = false,
         })

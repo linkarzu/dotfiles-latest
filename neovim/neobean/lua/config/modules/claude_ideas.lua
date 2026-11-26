@@ -1775,6 +1775,10 @@ phone_start = function(idea)
     "--bg",
     "--resume",
     idea.session,
+    -- --bg drops the --remote-control name (the app lists it as
+    -- "<hostname>-<word>", or not at all), the session name sticks
+    "--name",
+    idea.title,
     "--remote-control",
     idea.title,
     "--mcp-config",

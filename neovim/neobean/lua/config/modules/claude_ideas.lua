@@ -24,7 +24,10 @@
 -- - Finished prompts move to a "### Claude log" at the end of the section,
 --   the newest run at the top. An indented "- @cl; ..." under a log entry
 --   is a follow-up: it's sent with the entry it answers and stays under it
--- - Status shows after the heading, the treesitter-context header copies it
+-- - Status shows after the heading, the treesitter-context header copies it.
+--   The heading also starts with a dimmed tag naming its folder (the last
+--   part of cwd=). Both are inline virtual text, the kind Neovim still draws
+--   on a closed fold ("eol" text is hidden there)
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
 --   and no other box or picker is open. q leaves a question for <leader>aq,
@@ -47,6 +50,7 @@ local ns_status = api.nvim_create_namespace("claude_ideas_status")
 local ns_head = api.nvim_create_namespace("claude_ideas_head")
 local ns_prompt = api.nvim_create_namespace("claude_ideas_prompt")
 local ns_meta = api.nvim_create_namespace("claude_ideas_meta")
+local ns_repo = api.nvim_create_namespace("claude_ideas_repo")
 
 -- session id -> idea { session, cwd, model, buf, note, title, head_mark,
 -- status, started, finished, activity, job, inflight, result, partial }
@@ -371,10 +375,11 @@ local function render(idea)
   if hl == "ClaudeIdeasQuestion" then
     text = text .. "  <leader>aq"
   end
-  idea.status_mark = api.nvim_buf_set_extmark(idea.buf, ns_status, row, 0, {
+  -- inline at the end of the heading, not "eol": a folded heading still shows it
+  idea.status_mark = api.nvim_buf_set_extmark(idea.buf, ns_status, row, #line_at(idea.buf, row), {
     id = idea.status_mark,
     virt_text = { { "  " .. text, hl } },
-    virt_text_pos = "eol",
+    virt_text_pos = "inline",
   })
 end
 
@@ -1811,14 +1816,34 @@ end
 
 -- ─── summoning ─────────────────────────────────────────────────────────────
 
+-- Hides the hidden lines and tags each idea's H2 with its folder, so I can
+-- tell which repo an idea works in without unfolding it
 local function conceal_meta(buf)
   if not api.nvim_buf_is_valid(buf) then
     return
   end
   api.nvim_buf_clear_namespace(buf, ns_meta, 0, -1)
-  for i, line in ipairs(lines_of(buf, 0, -1)) do
-    if line:match(meta_pattern) then
+  api.nvim_buf_clear_namespace(buf, ns_repo, 0, -1)
+  local lines = lines_of(buf, 0, -1)
+  for i, line in ipairs(lines) do
+    local meta_text = line:match(meta_pattern)
+    if meta_text then
       api.nvim_buf_set_extmark(buf, ns_meta, i - 1, 0, { conceal_lines = "" })
+      -- its heading: the line above, past the blank lines a formatter adds
+      local h = i - 1
+      while h > 0 and blank(lines[h]) do
+        h = h - 1
+      end
+      local hashes = h > 0 and lines[h]:match("^(##)%s+%S")
+      if hashes then
+        local cwd = parse_meta(meta_text).cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
+        local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
+        api.nvim_buf_set_extmark(buf, ns_repo, h - 1, #lines[h]:match("^##%s+"), {
+          virt_text = { { folder, "ClaudeIdeasRepo" }, { " ", "" } },
+          virt_text_pos = "inline",
+          right_gravity = false,
+        })
+      end
     end
   end
 end
@@ -3246,6 +3271,7 @@ function M.setup()
     ClaudeIdeasDone = "DiagnosticOk",
     ClaudeIdeasError = "DiagnosticError",
     ClaudeIdeasSent = "Comment",
+    ClaudeIdeasRepo = "Comment",
     ClaudeIdeasYouHead = "Title",
     ClaudeIdeasYou = "Special",
   }) do

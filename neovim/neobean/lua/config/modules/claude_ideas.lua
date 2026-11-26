@@ -1264,7 +1264,7 @@ local function prompt_images(note, lines)
   return out
 end
 
-local function system_prompt(idea)
+local function system_prompt(idea, phone)
   local naming = ""
   if vim.startswith(idea.title, new_title) then
     naming = "\n- Your heading is a placeholder. Before anything else, rename it with"
@@ -1272,7 +1272,7 @@ local function system_prompt(idea)
       .. " 5 to 10 words, descriptive enough to recognize later, the subject first,"
       .. " the words they would search for, no date, not 'New idea'."
   end
-  return table.concat({
+  local text = table.concat({
     string.format(
       'You were summoned from the user\'s daily note in Neovim. You own the section "## %s" of %s.',
       idea.title,
@@ -1291,8 +1291,17 @@ local function system_prompt(idea)
     "- Your work folder is "
       .. idea.cwd
       .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
-    "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
-      .. " (AskUserQuestion is not available). Ask one question at a time.",
+    phone
+        and (
+          "- This copy of the session is open in the Claude mobile and desktop apps (Remote Control):"
+          .. " the user talks to you there, so a message they type in the app is an instruction too."
+          .. " To ask the user anything, use AskUserQuestion (the Neovim question popup is not available here)."
+          .. " Ask one question at a time."
+        )
+      or (
+        "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
+        .. " (AskUserQuestion is not available). Ask one question at a time."
+      ),
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
@@ -1310,6 +1319,8 @@ local function system_prompt(idea)
     '- When the request isn\'t finished (paused, blocked, or waiting on something outside this run), that line'
       .. ' is "Result: Pending: <what\'s left, at most 12 words>", so its heading shows pending, not done.',
   }, "\n")
+  -- the questions in the phone copy go to the app, not to the Neovim popup
+  return phone and (text:gsub("mcp__ideas__ask_user", "AskUserQuestion")) or text
 end
 
 local function session_exists(session)
@@ -1364,6 +1375,7 @@ local function on_event(idea, ev)
 end
 
 local dispatch
+local phone_start -- the phone copies (below) and finish use each other
 
 local function summary_of(result)
   local summary
@@ -1642,6 +1654,13 @@ local function finish(idea, code, stderr)
     dispatch(waiting, true)
   end
 
+  -- reopen it for the phone once nothing else is about to run it
+  if idea.status ~= "stopped" then
+    vim.defer_fn(function()
+      phone_start(idea)
+    end, 1500)
+  end
+
   -- @claude lines written while Claude worked go out now, or once I stop typing
   local sec = ok and idea_section(idea)
   if sec and #pending_blocks(idea, sec) > 0 then
@@ -1678,6 +1697,134 @@ local function claude_env()
   -- the Claude hooks would paint this Neovim window as a Claude tab
   env.KITTY_WINDOW_ID, env.KITTY_PID = nil, nil
   return env
+end
+
+local function mcp_config(idea)
+  return vim.json.encode({
+    mcpServers = {
+      ideas = {
+        command = "python3",
+        args = { bridge },
+        env = { CLAUDE_IDEAS_SOCK = server_path, CLAUDE_IDEAS_IDEA = idea.session },
+      },
+    },
+  })
+end
+
+-- ─── phone copies ──────────────────────────────────────────────────────────
+-- A claude -p run can't use Remote Control, so once a run ends the idea's
+-- session is reopened as a background session with it on
+-- (claude --bg --resume <id> --remote-control <title>): it shows in the
+-- Claude mobile and desktop apps, where I can keep going away from the mac.
+-- One process per session, so dispatch stops the copy before the next run
+-- (and finish starts it again), and quitting Neovim stops them all.
+-- session -> { id = short id `claude stop` takes, or nil while starting,
+--              waiting = callbacks to run once it's stopped }
+local phones = {}
+
+local function phone_cmd(args)
+  return vim.list_extend({ vim.fn.exepath("claude") }, args)
+end
+
+local function phone_stop(idea, done)
+  local copy = phones[idea.session]
+  if not copy then
+    return done and done()
+  end
+  if done then
+    table.insert(copy.waiting, done)
+  end
+  if not copy.id or copy.stopping then
+    copy.stop = true -- phone_start stops it once it knows the id
+    return
+  end
+  copy.stopping = true
+  vim.system(phone_cmd({ "stop", copy.id }), { env = claude_env(), clear_env = true }, function()
+    vim.system(phone_cmd({ "rm", copy.id }), { env = claude_env(), clear_env = true }, function()
+      vim.schedule(function()
+        -- the transcript is free once the process is gone (open_sessions)
+        local tries = 0
+        local function settle()
+          tries = tries + 1
+          if open_sessions()[idea.session] and tries < 30 then
+            return vim.defer_fn(settle, 100)
+          end
+          phones[idea.session] = nil
+          for _, cb in ipairs(copy.waiting) do
+            cb()
+          end
+        end
+        settle()
+      end)
+    end)
+  end)
+end
+
+phone_start = function(idea)
+  if idea.job or idea.queued or phones[idea.session] or not session_exists(idea.session) then
+    return
+  end
+  if open_sessions()[idea.session] or vim.fn.isdirectory(idea.cwd) == 0 or not start_server() then
+    return
+  end
+  local note_rule = "/" .. idea.note
+  local cmd = phone_cmd({
+    "--bg",
+    "--resume",
+    idea.session,
+    "--remote-control",
+    idea.title,
+    "--mcp-config",
+    mcp_config(idea),
+    "--permission-mode",
+    "auto",
+    "--append-system-prompt",
+    system_prompt(idea, true),
+    "--allowedTools",
+    "mcp__ideas",
+    "--disallowedTools",
+    "mcp__ideas__ask_user",
+    "mcp__ideas__permission_prompt",
+    "Read(" .. note_rule .. ")",
+    "Edit(" .. note_rule .. ")",
+    "Write(" .. note_rule .. ")",
+  })
+  if idea.model then
+    vim.list_extend(cmd, { "--model", idea.model })
+  end
+  local copy = { waiting = {} }
+  phones[idea.session] = copy
+  vim.system(cmd, { cwd = idea.cwd, env = claude_env(), clear_env = true, text = true }, function(obj)
+    vim.schedule(function()
+      -- "backgrounded · 28e32b01 (idle — send a prompt to start)"
+      copy.id = obj.code == 0 and (obj.stdout or ""):match("backgrounded%s+·%s+(%S+)")
+      if not copy.id then
+        phones[idea.session] = nil
+        local why = vim.trim((obj.stderr or "") .. (obj.stdout or ""))
+        vim.notify(idea.title .. ": no phone copy: " .. why, vim.log.levels.WARN, { title = "Claude" })
+        for _, cb in ipairs(copy.waiting) do
+          cb()
+        end
+      elseif copy.stop then
+        phone_stop(idea)
+      end
+    end)
+  end)
+end
+
+-- a background copy left by a Neovim that didn't quit cleanly: its short id
+local function stray_phone(session)
+  local out = vim.system(phone_cmd({ "agents", "--json" }), { env = claude_env(), clear_env = true, text = true })
+    :wait(3000)
+  local ok, list = pcall(vim.json.decode, out.stdout or "")
+  if not ok or type(list) ~= "table" then
+    return nil
+  end
+  for _, a in ipairs(list.agents or list) do
+    if type(a) == "table" and a.sessionId == session and a.kind == "background" and a.id then
+      return a.id
+    end
+  end
 end
 
 dispatch = function(idea, quiet)
@@ -1735,8 +1882,20 @@ dispatch = function(idea, quiet)
     return
   end
   idea.root = root
+  if phones[idea.session] then
+    return phone_stop(idea, function()
+      dispatch(idea, quiet)
+    end)
+  end
   -- two processes on one session both write its transcript and lose messages
   local pid = open_sessions()[idea.session]
+  local stray = pid and stray_phone(idea.session)
+  if stray then
+    phones[idea.session] = { id = stray, waiting = {} }
+    return phone_stop(idea, function()
+      dispatch(idea, quiet)
+    end)
+  end
   if pid then
     vim.notify(
       idea.title .. ": this conversation is open in another Claude (pid " .. pid .. "), close it there first",
@@ -1800,15 +1959,7 @@ dispatch = function(idea, quiet)
     .. table.concat(listed, "\n")
     .. "\n\nCall read_note to see them in place, then do what they ask."
 
-  local mcp = vim.json.encode({
-    mcpServers = {
-      ideas = {
-        command = "python3",
-        args = { bridge },
-        env = { CLAUDE_IDEAS_SOCK = server_path, CLAUDE_IDEAS_IDEA = idea.session },
-      },
-    },
-  })
+  local mcp = mcp_config(idea)
   local note_rule = "/" .. idea.note -- //absolute/path in permission rules
   local cmd = {
     exe,
@@ -3799,6 +3950,25 @@ function M.setup()
           idea.job:kill(15)
         end
       end
+      local stops = {}
+      for _, copy in pairs(phones) do
+        if copy.id then
+          table.insert(stops, vim.system(phone_cmd({ "stop", copy.id }), { env = claude_env(), clear_env = true }))
+        end
+      end
+      for _, job in ipairs(stops) do
+        job:wait(3000)
+      end
+      local rms = {}
+      for _, copy in pairs(phones) do
+        if copy.id then
+          table.insert(rms, vim.system(phone_cmd({ "rm", copy.id }), { env = claude_env(), clear_env = true }))
+        end
+      end
+      for _, job in ipairs(rms) do
+        job:wait(3000)
+      end
+      phones = {}
       requests, unseen, unseen_title, queue = {}, nil, nil, {}
       for _, idea in pairs(ideas) do
         idea.job = nil

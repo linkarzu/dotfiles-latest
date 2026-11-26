@@ -352,6 +352,8 @@ local function idea_status(idea)
     return text, "ClaudeIdeasWorking"
   elseif idea.status == "done" then
     return "✓ done " .. os.date("%H:%M", idea.finished), "ClaudeIdeasDone"
+  elseif idea.status == "pending" then
+    return "◷ pending " .. os.date("%H:%M", idea.finished), "ClaudeIdeasPending"
   elseif idea.status == "error" then
     return "✗ failed " .. os.date("%H:%M", idea.finished), "ClaudeIdeasError"
   elseif idea.status == "stopped" then
@@ -887,7 +889,12 @@ end
 local function show_result(idea, auto)
   local last = idea.last
   show_text({
-    title = string.format("%s · %s %s", idea.title, last.failed and "failed" or "done", os.date("%H:%M", last.at)),
+    title = string.format(
+      "%s · %s %s",
+      idea.title,
+      last.failed and "failed" or last.pending and "pending" or "done",
+      os.date("%H:%M", last.at)
+    ),
     text = last.text,
     guard = auto,
     on_goto = function()
@@ -1303,6 +1310,8 @@ local function system_prompt(idea)
       .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
       .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",
     '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
+    '- When the request isn\'t finished (paused, blocked, or waiting on something outside this run), that line'
+      .. ' is "Result: Pending: <what\'s left, at most 12 words>", so its heading shows pending, not done.',
   }, "\n")
 end
 
@@ -1371,6 +1380,11 @@ local function summary_of(result)
     end
   end
   return summary ~= "" and summary or "done"
+end
+
+-- A run that ends with "Result: Pending: ..." left the request unfinished
+local function is_pending(summary)
+  return summary:lower():match("^pending%f[%A]") ~= nil
 end
 
 local function clear_inflight(idea)
@@ -1552,9 +1566,10 @@ local function finish(idea, code, stderr)
     idea.status = "stopped"
     clear_inflight(idea)
   elseif ok then
-    idea.status = "done"
-    log_prompts(idea, summary_of(idea.result))
-    idea.last = { text = idea.result or "Done", at = idea.finished }
+    local summary = summary_of(idea.result)
+    idea.status = is_pending(summary) and "pending" or "done"
+    log_prompts(idea, summary)
+    idea.last = { text = idea.result or "Done", at = idea.finished, pending = idea.status == "pending" }
     enqueue({ idea = idea })
   else
     idea.status = "error"
@@ -2912,11 +2927,11 @@ function M.statusline()
     return {
       text = string.format(
         "%s %s · %s",
-        last.failed and "✗ failed" or "✓ done",
+        last.failed and "✗ failed" or last.pending and "◷ pending" or "✓ done",
         os.date("%H:%M", last.at),
         shorten(newest.title, 30)
       ),
-      kind = last.failed and "error" or "done",
+      kind = last.failed and "error" or last.pending and "pending" or "done",
     }
   end
 end
@@ -3308,6 +3323,7 @@ function M.setup()
     ClaudeIdeasWorking = "DiagnosticInfo",
     ClaudeIdeasQuestion = "DiagnosticError",
     ClaudeIdeasDone = "DiagnosticOk",
+    ClaudeIdeasPending = "DiagnosticError",
     ClaudeIdeasError = "DiagnosticError",
     ClaudeIdeasSent = "Comment",
     ClaudeIdeasRepo = "Comment",

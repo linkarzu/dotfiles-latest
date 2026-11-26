@@ -138,6 +138,7 @@ local claude_colors = {
   error = "linkarzu_color11",
   working = "linkarzu_color03",
   done = "linkarzu_color02",
+  pending = "linkarzu_color11",
 }
 
 local function claude_ideas_status()

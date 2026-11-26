@@ -3795,6 +3795,9 @@ function M.new_section(opts)
   end
   -- the cursor at the end of the request, a moved task goes on from there
   api.nvim_win_set_cursor(0, { head + 2 + #body, #body[#body] })
+  -- with the headings folded the new one comes in closed, the cursor typing
+  -- into a hidden line under it: open just the folds that hide the cursor
+  pcall(vim.cmd, "normal! zv")
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end

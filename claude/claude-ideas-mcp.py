@@ -107,7 +107,10 @@ TOOLS = [
     },
     {
         "name": "append_to_note_section",
-        "description": "Add text at the end of your section's body (above its Claude log).",
+        "description": (
+            "Add text to your section's body (above its Claude log). Text that starts with a ### heading "
+            "goes above the section's first H3, so reports run newest first; other text goes at the end."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"text": {"type": "string"}},

@@ -20,7 +20,8 @@
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
 --   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
---   can keep typing elsewhere in the note. It never writes the note on disk
+--   can keep typing elsewhere in the note. It never writes the note on disk.
+--   Its reports (### headings) run newest first, under my own text
 -- - Finished prompts move to a "### Claude log" at the end of the section,
 --   the newest run at the top. An indented "- @cl; ..." under a log entry
 --   is a follow-up: it's sent with the entry it answers and stays under it
@@ -1061,10 +1062,38 @@ function handlers.edit(idea, params)
   return "Edited the note"
 end
 
+-- The first H3 (or deeper) of the section's body, outside code blocks: the
+-- newest one Claude wrote, they run newest first
+local function first_subheading(buf, sec)
+  local fence = false
+  for i, line in ipairs(lines_of(buf, sec.body_first, sec.body_last + 1)) do
+    if line:match("^%s*```") or line:match("^%s*~~~") then
+      fence = not fence
+    elseif not fence and line:match("^###+%s") then
+      return sec.body_first + i - 1
+    end
+  end
+end
+
+-- Text that starts with a heading goes above the section's first H3, so the
+-- newest report is on top under my own text and @claude lines; anything else
+-- goes at the end of the body
 function handlers.append(idea, params)
   local new = split_text(params.text or "")
+  while #new > 0 and blank(new[1]) do
+    table.remove(new, 1)
+  end
   assert(#new > 0, "text is empty")
   local sec = assert(idea_section(idea), "Your heading is gone from the note")
+  local row = new[1]:match("^###+%s") and first_subheading(idea.buf, sec)
+  if row then
+    local insert = vim.list_extend(vim.deepcopy(new), { "" })
+    if row > 0 and not blank(line_at(idea.buf, row - 1)) then
+      table.insert(insert, 1, "")
+    end
+    api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
+    return "Added to the note, above the section's newest heading (line " .. (row + 1) .. ")"
+  end
   insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
   return "Added to the note"
 end
@@ -1270,6 +1299,9 @@ local function system_prompt(idea)
     '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
       .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
     "- Match the Markdown style of the user's note.",
+    "- Your H3s in the section run newest first: a new report starts with its ### heading in"
+      .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
+      .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",
     '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
   }, "\n")
 end
@@ -2298,8 +2330,9 @@ end
 --
 -- One header per idea of the note, in the note's order, with its live status
 -- after it. Enter on a header shows or hides that idea's conversation
--- (several can be open): newest run on top, the latest 3 runs until its
--- "▸ N older runs" line is opened. zk hides them all, zu shows them all
+-- (several can be open): newest run on top and its steps newest first, the
+-- latest 3 runs until its "▸ N older runs" line is opened. zk hides them
+-- all, zu shows them all
 
 local transcript = require("config.modules.claude_transcript")
 local ns_panel = api.nvim_create_namespace("claude_ideas_panel")
@@ -2311,7 +2344,7 @@ local runs_shown = 3
 -- (its steps shown or hidden, by default shown only while it works), states = { [session] = claude_transcript state },
 -- expanded = { [tool id] = true }, rows = { [row] = { kind = "header" |
 -- "tool" | "older", idea, item } }, layout = { [session] = { head, len,
--- top_len, turns } }
+-- grow (rows below the header where the newest run gets new lines), turns } }
 local panel = { ideas = {}, open = {}, more = {}, steps = {}, states = {}, expanded = {}, rows = {}, layout = {} }
 
 local function panel_open()
@@ -2490,7 +2523,7 @@ local function panel_render(keep)
     local open = panel.open[idea.session]
     push(string.format("## %s %s · %s", open and "▾" or "▸", idea.title, vim.fn.fnamemodify(idea.cwd, ":t")))
     rows[#lines] = { kind = "header", idea = idea }
-    local entry = { head = #lines, len = 0, top_len = 0, turns = 0 }
+    local entry = { head = #lines, len = 0, grow = nil, turns = 0 }
     layout[idea.session] = entry
     if open then
       local state = panel_state(idea)
@@ -2548,8 +2581,13 @@ local function panel_render(keep)
           )
           rows[#lines] = { kind = "steps", turn = turn[1], open = open }
           if open then
+            -- newest step first, right under this line: new ones come in here
+            if t == #turns then
+              entry.grow = #lines - entry.head
+            end
             local prev
-            for _, item in ipairs(steps) do
+            for k = #steps, 1, -1 do
+              local item = steps[k]
               -- tool calls in a row stay together, everything else gets a
               -- blank line
               if not (prev and prev.kind == "tool" and item.kind == "tool") then
@@ -2561,7 +2599,7 @@ local function panel_render(keep)
           end
         end
         if t == #turns then
-          entry.top_len = #lines - entry.head
+          entry.grow = entry.grow or #lines - entry.head
         end
       end
       if #turns > runs_shown then
@@ -2600,9 +2638,10 @@ local function panel_render(keep)
   local new = anchor and layout[anchor.session]
   if not keep and new then
     local offset = anchor.offset
-    -- the newest run grows at its end, a new run comes in on top: when that
-    -- is above the cursor, move down with it
-    if offset > 0 and (new.turns ~= anchor.old.turns or offset > anchor.old.top_len) then
+    -- the newest run gets new steps under its steps line (at its end before
+    -- it has one), a new run comes in on top: when that is above the
+    -- cursor, move down with it
+    if offset > 0 and (new.turns ~= anchor.old.turns or offset > (anchor.old.grow or 0)) then
       offset = offset + (new.len - anchor.old.len)
     end
     local row = new.head + math.max(0, math.min(new.len, offset))

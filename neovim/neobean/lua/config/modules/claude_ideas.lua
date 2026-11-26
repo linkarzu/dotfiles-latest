@@ -3758,18 +3758,43 @@ function M.new_section(opts)
     api.nvim_buf_set_lines(buf, row, row + 1, false, {})
     squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
   end
+  -- <leader>an on a task ("- [ ] text", open or done) moves it into the new
+  -- idea: its text after "- @cl; ", its indented lines (wrapped text,
+  -- details, images) under it, the task gone from where it was
+  local moved = {}
+  if opts.keymap then
+    local task = line_at(buf, row)
+    local indent, text = task:match("^(%s*)[-*+]%s+%[.%]%s*(.-)%s*$")
+    if indent then
+      moved[1] = text
+      local last = row
+      while true do
+        local next_line = line_at(buf, last + 1)
+        if blank(next_line) or #next_line:match("^%s*") <= #indent then
+          break
+        end
+        moved[#moved + 1] = next_line:sub(#indent + 1)
+        last = last + 1
+      end
+      api.nvim_buf_set_lines(buf, row, last + 1, false, {})
+      squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
+    end
+  end
   -- typed in another day's daily note, the idea starts in today's: I write
   -- the request there and pasted images go to today's image folder
   local today = today_note_for(buf)
   local target = today and load_note(today) or buf
   -- a bullet, the request goes on as more bullets of its group
-  local head = append_to_note(target, { "## " .. unique_new_title(target), "", "- @cl; " })
+  local body = { "- @cl; " .. (moved[1] or "") }
+  vim.list_extend(body, vim.list_slice(moved, 2))
+  local head = append_to_note(target, vim.list_extend({ "## " .. unique_new_title(target), "" }, body))
   if target ~= buf then
     save_note(buf)
     -- insert mode (from the snippet) carries over to today's note
     api.nvim_win_set_buf(0, target)
   end
-  api.nvim_win_set_cursor(0, { head + 3, 7 })
+  -- the cursor at the end of the request, a moved task goes on from there
+  api.nvim_win_set_cursor(0, { head + 2 + #body, #body[#body] })
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end

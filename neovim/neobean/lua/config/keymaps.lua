@@ -2411,7 +2411,7 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>au", claude_ideas.archive_toggle, { desc = "[P]Claude: archive or unarchive this idea" })
   vim.keymap.set("n", "<leader>an", function()
     claude_ideas.new_section({ keymap = true })
-  end, { desc = "[P]Claude: new idea (like ;newcl)" })
+  end, { desc = "[P]Claude: new idea (like ;newcl), on a task moves it in" })
 end
 
 -- Alternative solution proposed by @cashplease-s9m in my video

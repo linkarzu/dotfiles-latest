@@ -157,7 +157,9 @@ return {
         KittyScrollbackNvimStatusWinHeartIcon = { fg = colors["linkarzu_color02"] },
         KittyScrollbackNvimStatusWinKittyIcon = { fg = colors["linkarzu_color03"] },
 
-        FloatTitle = { bg = colors["linkarzu_color10"] },
+        -- Float title and footer text use the border color (FloatBorder fg)
+        FloatTitle = { fg = colors["linkarzu_color02"], bg = colors["linkarzu_color10"] },
+        FloatFooter = { fg = colors["linkarzu_color02"], bg = colors["linkarzu_color10"] },
         NotifyBackground = { bg = colors["linkarzu_color10"] },
         NeoTreeNormalNC = { bg = colors["linkarzu_color10"] },
         NeoTreeNormal = { bg = colors["linkarzu_color10"] },

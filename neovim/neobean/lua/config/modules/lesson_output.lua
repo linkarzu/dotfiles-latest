@@ -87,11 +87,11 @@ local function show()
   for _, line in ipairs(lines) do
     width = math.max(width, vim.fn.strdisplaywidth(line))
   end
-  width = math.min(width + 2, math.floor(vim.o.columns * 0.6))
+  width = math.min(width + 2, math.floor(vim.o.columns * 0.54))
   if rule then
     lines[rule] = string.rep("─", width)
   end
-  local height = math.min(#lines, math.floor(vim.o.lines * 0.6))
+  local height = math.min(#lines, math.floor(vim.o.lines * 0.54))
 
   local owner = vim.api.nvim_get_current_buf()
   if popup and (popup.owner ~= owner or not vim.api.nvim_win_is_valid(popup.win)) then

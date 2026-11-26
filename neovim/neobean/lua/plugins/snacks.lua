@@ -463,10 +463,10 @@ return {
           vertical = {
             layout = {
               backdrop = false,
-              width = 0.8,
-              min_width = 80,
-              height = 0.8,
-              min_height = 30,
+              width = 0.72,
+              min_width = 72,
+              height = 0.72,
+              min_height = 27,
               box = "vertical",
               border = "rounded",
               title = "{title} {live} {flags}",

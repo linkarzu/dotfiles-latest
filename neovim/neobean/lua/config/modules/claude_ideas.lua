@@ -476,7 +476,7 @@ end
 -- an editor under it that starts in insert mode. Ctrl-s sends, q in normal
 -- mode cancels. done(text) or done(nil) when cancelled
 local function write_answer(title, question, done, cancel_hint)
-  local width = math.min(80, vim.o.columns - 8)
+  local width = math.min(72, vim.o.columns - 8)
   local qlines = wrap(question or "", width - 2, " ")
   local qheight = math.min(#qlines, math.max(3, vim.o.lines - 20))
   local eheight = math.max(5, math.min(12, vim.o.lines - qheight - 10))
@@ -567,7 +567,7 @@ local function choose(o, done)
   if o.custom then
     table.insert(items, { label = o.custom, custom = true })
   end
-  local width = math.min(80, vim.o.columns - 8)
+  local width = math.min(72, vim.o.columns - 8)
   local sel, picked, rows = 1, {}, {}
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
@@ -702,7 +702,7 @@ end
 -- A box that shows a Markdown text, scrolls like a normal buffer
 -- o = { title, text, on_goto, on_close, on_reply, guard }
 local function show_text(o)
-  local width = math.min(100, vim.o.columns - 8)
+  local width = math.min(90, vim.o.columns - 8)
   local lines = vim.split(o.text, "\n", { plain = true })
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
@@ -3079,7 +3079,7 @@ local function panel_show(note, idea)
     panel.win = api.nvim_open_win(buf, false, {
       split = "right",
       win = -1,
-      width = math.min(70, math.floor(vim.o.columns * 0.4)),
+      width = math.min(63, math.floor(vim.o.columns * 0.36)),
     })
     view_options(panel.win)
     vim.wo[panel.win].winfixwidth = true
@@ -3226,8 +3226,8 @@ function M.float()
       end,
     })
   end
-  local width = math.min(100, math.floor(vim.o.columns * 0.8))
-  local max_height = math.floor((vim.o.lines - vim.o.cmdheight) * 0.8)
+  local width = math.min(90, math.floor(vim.o.columns * 0.72))
+  local max_height = math.floor((vim.o.lines - vim.o.cmdheight) * 0.72)
   local function place(height)
     return {
       relative = "editor",

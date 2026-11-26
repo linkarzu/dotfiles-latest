@@ -195,8 +195,9 @@ shift + alt - f16 : /bin/zsh -c "python3 $HOME/github/dotfiles-latest/scripts/ma
 # shift + alt - f17 : 
 # Toucan Enter-O-H: raise or lower your hand in a guest show or Open Terminal
 shift + alt - f18 : /bin/zsh -c "mkdir -p $HOME/.cache/obs-meeting-manager && python3 $HOME/github/dotfiles-private/scripts/macos/mac/obs-meeting-manager/scripts/macos/mac/obs/meeting/py/meeting_manager.py --toggle-host-hand >> $HOME/.cache/obs-meeting-manager/host-hand.log 2>&1"
-# shift + alt - f19 : 
-# shift + alt - f19 : 
+# Forager/Toucan Enter-O-J: from any app, back to the slide or read line of my last Alt+S in Neovim
+# (its kitty window up front, folds opened, line centered)
+shift + alt - f19 : /bin/zsh -c "mkdir -p $HOME/.cache/obs-meeting-manager && $HOME/github/dotfiles-private/scripts/macos/mac/obs-meeting-manager/scripts/macos/mac/obs/meeting/py/.venv/bin/python $HOME/github/dotfiles-private/scripts/macos/mac/obs-meeting-manager/scripts/macos/mac/obs/meeting/py/live_slides.py back >> $HOME/.cache/obs-meeting-manager/slide-screen.log 2>&1"
 # shift + cmd - f16 : 
 # shift + cmd - f17 : 
 # shift + cmd - f18 : 

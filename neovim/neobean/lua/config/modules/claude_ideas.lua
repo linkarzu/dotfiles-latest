@@ -15,8 +15,8 @@
 -- - "@claude:" lines (or the shorter "@cl;", also as a list item "- @cl; ...")
 --   are the prompts. A prompt covers the lines right after it up to the first
 --   blank line, the next prompt or a heading: its bullet group, sub-bullets
---   and images (prompt_reach, shown in the ;cl snippet). <leader>ac adds
---   one from normal mode below the cursor (prompt_below). A summon sends all pending ones in the section; lines written while Claude
+--   and images (prompt_reach, shown in the ;cl snippet). <leader>ar (reply)
+--   adds one from normal mode below the cursor (prompt_below). A summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
 --   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
@@ -30,10 +30,9 @@
 --   heading stays plain. With no blank line there they go on the heading
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
---   and no other box or picker is open. q leaves a question for <leader>aq,
---   <leader>ar shows the last answer again. The kitty tab shows the same dots
---   as Claude tabs, through the claude_ideas_* user vars that kitty/tab_bar.py
---   reads
+--   and no other box or picker is open. q leaves a question for <leader>aq.
+--   The kitty tab shows the same dots as Claude tabs, through the
+--   claude_ideas_* user vars that kitty/tab_bar.py reads
 -- - Claude can rename its own heading when I ask it to (the hidden line and
 --   the head extmark keep the idea attached)
 -- - Done ideas move to an archive file next to the note with <leader>aA (all
@@ -3883,8 +3882,8 @@ function M.new_section(opts)
   end
 end
 
--- <leader>ac: a "- @cl; " line from normal mode, like o and ;cl, to ask
--- about the spot the cursor is on. On a list item it goes right after the
+-- <leader>ar (reply): a "- @cl; " line from normal mode, like o and ;cl,
+-- to ask about the spot the cursor is on. On a list item it goes right after the
 -- item (its wrapped lines, sub-bullets and images stay with it) at the
 -- item's indent, on a paragraph after the paragraph. On a heading it goes at
 -- the end of the text under it, before the next heading (for an H2, my text

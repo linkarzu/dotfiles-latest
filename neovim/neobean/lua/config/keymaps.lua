@@ -2400,7 +2400,6 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   claude_ideas.setup()
   vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Claude: send this idea's @claude lines" })
   vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Claude: answer waiting question" })
-  vim.keymap.set("n", "<leader>ar", claude_ideas.result, { desc = "[P]Claude: show the last answer again" })
   vim.keymap.set("n", "<leader>al", claude_ideas.conversation, { desc = "[P]Claude: conversation sidebar" })
   vim.keymap.set("n", "<leader>af", claude_ideas.float, { desc = "[P]Claude: this idea in a float" })
   vim.keymap.set("n", "<leader>ad", claude_ideas.changes, { desc = "[P]Claude: changes since the last run" })
@@ -2412,7 +2411,7 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>an", function()
     claude_ideas.new_section({ keymap = true })
   end, { desc = "[P]Claude: new idea (like ;newcl), on a task moves it in" })
-  vim.keymap.set("n", "<leader>ac", claude_ideas.prompt_below, { desc = "[P]Claude: @cl; line below (like o ;cl)" })
+  vim.keymap.set("n", "<leader>ar", claude_ideas.prompt_below, { desc = "[P]Claude: reply with an @cl; line below (like o ;cl)" })
 end
 
 -- Alternative solution proposed by @cashplease-s9m in my video

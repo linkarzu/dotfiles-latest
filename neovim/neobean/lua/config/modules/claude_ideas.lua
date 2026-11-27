@@ -45,7 +45,9 @@ local M = {}
 local api = vim.api
 local bridge = vim.fn.expand("~/github/dotfiles-latest/claude/claude-ideas-mcp.py")
 local kitty_bin = "/Applications/kitty.app/Contents/MacOS/kitty"
-local skip_titles = { ["Daily Note"] = true }
+local index_title = "Claude archive"
+-- not ideas: the note's own H2 and the archive index (see "archive" below)
+local skip_titles = { ["Daily Note"] = true, [index_title] = true }
 local meta_pattern = "^<!%-%- claude (.-) %-%->%s*$"
 local log_heading = "### Claude log"
 
@@ -2101,6 +2103,24 @@ local function conceal_meta(buf)
       end
     end
   end
+  -- the archive index (rebuild_index) is one folded line: how many it lists
+  local index_row, count
+  for i, line in ipairs(lines) do
+    if line:match("^##%s") or line:match("^#%s") then
+      if index_row then
+        break
+      end
+      if line == "## " .. index_title then
+        index_row, count = i - 1, 0
+      end
+    elseif index_row and line:match("^%s*[-*+]%s+%[%[") then
+      count = count + 1
+    end
+  end
+  if index_row and count > 0 then
+    local mark = api.nvim_buf_set_extmark(buf, ns_repo, index_row, 0, {})
+    repo_tags[buf][mark] = count .. (count == 1 and " archived idea" or " archived ideas")
+  end
 end
 
 -- A line hidden by conceal_lines (the meta line, gapless fold spacing)
@@ -2666,6 +2686,47 @@ local function load_archive(note)
   return buf
 end
 
+-- The "## Claude archive" H2 of the daily note: a wiki link to each idea in
+-- the archive file, so the note shows what was worked on that day and
+-- markdown-oxide can jump there. Always rebuilt from the archive's H2s, never
+-- edited line by line, and gone with the last archived idea. It goes right
+-- after "## Daily Note" (new ideas go to the end of the note)
+local function rebuild_index(note, archive)
+  for _, h in ipairs(headings(note)) do
+    if h.level == 2 and h.title == index_title then
+      cut_section(note, section(note, h.row))
+      break
+    end
+  end
+  local stem = vim.fn.fnamemodify(api.nvim_buf_get_name(archive), ":t:r")
+  local lines = {}
+  for _, h in ipairs(api.nvim_buf_is_valid(archive) and headings(archive) or {}) do
+    if h.level == 2 then
+      table.insert(lines, "- [[" .. stem .. "#" .. h.title .. "]]")
+    end
+  end
+  if #lines == 0 then
+    return
+  end
+  table.insert(lines, 1, "## " .. index_title)
+  table.insert(lines, 2, "")
+  local first, last = 0, -1
+  for _, h in ipairs(headings(note)) do
+    if h.level == 2 and h.title == "Daily Note" then
+      local sec = section(note, h.row)
+      first, last = sec.head, sec.last
+      break
+    elseif h.level == 1 and last < 0 then
+      first, last = h.row, h.row
+    end
+  end
+  if last < 0 then
+    api.nvim_buf_set_lines(note, 0, 0, false, vim.list_extend(lines, { "" }))
+  else
+    insert_after_text(note, first, last, lines)
+  end
+end
+
 -- Moves the sections (the note's order) to the end of the archive file
 local function archive_sections(buf, secs)
   local note = api.nvim_buf_get_name(buf)
@@ -2687,6 +2748,7 @@ local function archive_sections(buf, secs)
     vim.list_extend(lines, block)
   end
   append_to_note(archive, lines)
+  rebuild_index(buf, archive)
   save_note(archive)
   save_note(buf)
   follow(sessions, buf, archive)
@@ -2701,6 +2763,7 @@ local function unarchive_section(archive, sec)
   vim.fn.bufload(note)
   local lines = rebase_images(cut_section(archive, sec), vim.fs.dirname(path), vim.fs.dirname(note_path))
   append_to_note(note, lines)
+  rebuild_index(note, archive)
   save_note(note)
   save_note(archive)
   follow({ sec.meta.session }, archive, note)
@@ -2762,6 +2825,12 @@ function M.archive_all()
     end
   end
   if #secs == 0 then
+    -- archives from before the index get theirs here
+    if vim.fn.filereadable(archive_of(path)) == 1 then
+      rebuild_index(buf, load_archive(path))
+      save_note(buf)
+      conceal_meta(buf)
+    end
     vim.notify("No done ideas to archive", vim.log.levels.INFO, { title = "Claude" })
     return
   end

@@ -15,8 +15,8 @@
 -- - "@claude:" lines (or the shorter "@cl;", also as a list item "- @cl; ...")
 --   are the prompts. A prompt covers the lines right after it up to the first
 --   blank line, the next prompt or a heading: its bullet group, sub-bullets
---   and images (prompt_reach, shown in the ;cl snippet). A
---   summon sends all pending ones in the section; lines written while Claude
+--   and images (prompt_reach, shown in the ;cl snippet). <leader>ac adds
+--   one from normal mode below the cursor (prompt_below). A summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, only inside its own section, through
 --   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
@@ -3805,6 +3805,115 @@ function M.new_section(opts)
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end
+end
+
+-- <leader>ac: a "- @cl; " line from normal mode, like o and ;cl, to ask
+-- about the spot the cursor is on. On a list item it goes right after the
+-- item (its wrapped lines, sub-bullets and images stay with it) at the
+-- item's indent, on a paragraph after the paragraph. On a heading it goes at
+-- the end of the text under it, before the next heading (for an H2, my text
+-- above Claude's reports). In the Claude log it's a follow-up, indented
+-- under the entry the cursor is on. Insert mode at the end of the line
+local function list_indent(line)
+  local indent = line:match("^(%s*)[-*+]%s") or line:match("^(%s*)%d+[.)]%s")
+  return indent and #indent
+end
+
+function M.prompt_below()
+  local buf = api.nvim_get_current_buf()
+  if vim.bo[buf].filetype ~= "markdown" then
+    vim.notify("@cl; lines only in a markdown note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local count = api.nvim_buf_line_count(buf)
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local line = line_at(buf, row)
+  local sec = section_at_cursor(buf)
+  local indent, after, blank_before = 0, row, false
+  if line == log_heading then
+    vim.notify("Put the cursor on a log entry to follow up on it", vim.log.levels.WARN, { title = "Claude" })
+    return
+  elseif sec and sec.log_row and row > sec.log_row then
+    -- a follow-up: under the top-level entry the cursor is in, after its lines
+    local entry = row
+    while entry > sec.log_row + 1 and not line_at(buf, entry):match("^[-*+]%s") do
+      entry = entry - 1
+    end
+    if not line_at(buf, entry):match("^[-*+]%s") then
+      vim.notify("Put the cursor on a log entry to follow up on it", vim.log.levels.WARN, { title = "Claude" })
+      return
+    end
+    after, indent = entry, 2
+    while after < sec.last and not blank(line_at(buf, after + 1)) and line_at(buf, after + 1):match("^%s") do
+      after = after + 1
+    end
+  elseif line:match("^#+%s") then
+    -- the end of the text under the heading, before the next one
+    local stop = row + 1
+    while stop < count and not line_at(buf, stop):match("^#+%s") do
+      stop = stop + 1
+    end
+    after = row
+    for r = stop - 1, row + 1, -1 do
+      if not blank(line_at(buf, r)) then
+        after = r
+        break
+      end
+    end
+    -- a list the text ends in keeps going at its top level, anything else
+    -- (the heading, the hidden line, a paragraph) gets a blank line first
+    local top
+    for r = after, row + 1, -1 do
+      local text = line_at(buf, r)
+      if blank(text) then
+        break
+      end
+      local i = list_indent(text)
+      if i and (not top or i < top) then
+        top = i
+      end
+    end
+    indent, blank_before = top or 0, top == nil
+  elseif not blank(line) then
+    -- the list item the cursor is in (its first line, or a wrapped one)
+    local item = row
+    while item > 0 and not list_indent(line_at(buf, item)) do
+      local up = line_at(buf, item - 1)
+      if blank(up) or up:match("^#") then
+        break
+      end
+      item = item - 1
+    end
+    local item_indent = list_indent(line_at(buf, item))
+    if item_indent then
+      indent, after = item_indent, item
+      while after + 1 < count do
+        local next_line = line_at(buf, after + 1)
+        if blank(next_line) or next_line:match("^#") or #next_line:match("^%s*") <= item_indent then
+          break
+        end
+        after = after + 1
+      end
+    else
+      -- a paragraph: after its last line, at its indent
+      indent = #line:match("^%s*")
+      while after + 1 < count and not blank(line_at(buf, after + 1)) and not line_at(buf, after + 1):match("^#") do
+        after = after + 1
+      end
+    end
+  end
+  local new = string.rep(" ", indent) .. "- @cl; "
+  local lines = blank_before and { "", new } or { new }
+  -- a heading right after it gets its blank line
+  local next_line = line_at(buf, after + 1)
+  if next_line and next_line:match("^#") then
+    table.insert(lines, "")
+  end
+  api.nvim_buf_set_lines(buf, after + 1, after + 1, false, lines)
+  local target = after + 1 + (blank_before and 1 or 0)
+  api.nvim_win_set_cursor(0, { target + 1, #new })
+  pcall(vim.cmd, "normal! zv")
+  vim.cmd("startinsert!")
 end
 
 -- <leader>at: every @cl;, @claude: and @newcl; line not sent yet in the

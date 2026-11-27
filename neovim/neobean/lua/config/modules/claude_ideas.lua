@@ -2754,20 +2754,27 @@ local function archive_sections(buf, secs)
   follow(sessions, buf, archive)
 end
 
--- Puts the archived section back at the end of its daily note, returns the
--- note's buffer and the section there
+-- Puts the archived section at the end of today's daily note, where I work
+-- now (its own note when it isn't a daily note), with its image links
+-- rewritten for that folder. Its own day's index drops it, <leader>ah still
+-- finds it. Returns the target buffer and the section there
 local function unarchive_section(archive, sec)
   local path = api.nvim_buf_get_name(archive)
-  local note_path = note_of(path)
-  local note = vim.fn.bufadd(note_path)
-  vim.fn.bufload(note)
-  local lines = rebase_images(cut_section(archive, sec), vim.fs.dirname(path), vim.fs.dirname(note_path))
-  append_to_note(note, lines)
-  rebuild_index(note, archive)
-  save_note(note)
+  local own = vim.fn.bufadd(note_of(path))
+  vim.fn.bufload(own)
+  local target_path = today_note_for(archive) or note_of(path)
+  local target = target_path == note_of(path) and own or load_note(target_path)
+  local lines = rebase_images(cut_section(archive, sec), vim.fs.dirname(path), vim.fs.dirname(target_path))
+  append_to_note(target, lines)
+  rebuild_index(own, archive)
+  save_note(target)
+  save_note(own)
   save_note(archive)
-  follow({ sec.meta.session }, archive, note)
-  return note, find_section(note, sec.meta.session)
+  follow({ sec.meta.session }, archive, target)
+  if own ~= target then
+    conceal_meta(own)
+  end
+  return target, find_section(target, sec.meta.session)
 end
 
 -- The archive file goes once its last idea is back in the note

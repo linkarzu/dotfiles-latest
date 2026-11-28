@@ -31,6 +31,8 @@
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
 --   and no other box or picker is open. q leaves a question for <leader>aq.
+--   When the run changed the note or files, a pane above a question shows
+--   the diff (run_changes): Ctrl-d/Ctrl-u scroll it, Tab goes into it.
 --   The kitty tab shows the same dots as Claude tabs, through the
 --   claude_ideas_* user vars that kitty/tab_bar.py reads
 -- - Claude can rename its own heading when I ask it to (the hidden line and
@@ -458,13 +460,13 @@ local function wrap(text, width, indent)
   return out
 end
 
--- A rounded box centered over the whole editor
-local function open_box(buf, width, height, title, footer)
+-- A rounded box centered over the whole editor, or with its top at row
+local function open_box(buf, width, height, title, footer, row)
   box_win = api.nvim_open_win(buf, true, {
     relative = "editor",
     width = width,
     height = math.max(1, math.min(height, vim.o.lines - 6)),
-    row = math.max(1, math.floor((vim.o.lines - height) / 2) - 1),
+    row = row or math.max(1, math.floor((vim.o.lines - height) / 2) - 1),
     col = math.floor((vim.o.columns - width) / 2),
     style = "minimal",
     border = "rounded",
@@ -609,7 +611,41 @@ local function choose(o, done)
   if o.on_goto then
     footer = footer:gsub(" $", " · g heading ")
   end
-  local win = open_box(buf, width, height, o.title, footer)
+
+  -- what the question is about (o.preview, a diff of the run's changes) in a
+  -- pane above the box: Ctrl-d/Ctrl-u scroll it from here, Tab goes into it
+  -- and back. Both are centered as one block
+  local preview = o.preview and o.preview()
+  local pane, row
+  if preview and #preview > 0 then
+    local pwidth = math.min(110, vim.o.columns - 8)
+    local qheight = math.min(height, math.floor(vim.o.lines / 2) - 2)
+    local pheight = math.max(3, math.min(#preview, vim.o.lines - qheight - 8))
+    local top = math.max(0, math.floor((vim.o.lines - pheight - qheight - 4) / 2) - 1)
+    row = top + pheight + 2
+    local pbuf = api.nvim_create_buf(false, true)
+    vim.bo[pbuf].bufhidden = "wipe"
+    api.nvim_buf_set_lines(pbuf, 0, -1, false, preview)
+    vim.bo[pbuf].filetype = "diff"
+    vim.bo[pbuf].modifiable = false
+    pane = api.nvim_open_win(pbuf, false, {
+      relative = "editor",
+      width = pwidth,
+      height = pheight,
+      row = top,
+      col = math.floor((vim.o.columns - pwidth) / 2),
+      style = "minimal",
+      border = "rounded",
+      title = " What this run changed ",
+      title_pos = "left",
+      footer = " Tab back to the question ",
+      footer_pos = "right",
+    })
+    vim.wo[pane].wrap = true
+    footer = footer:gsub(" $", " · Ctrl-d/u Tab changes ")
+  end
+
+  local win = open_box(buf, width, height, o.title, footer, row)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
 
@@ -621,6 +657,28 @@ local function choose(o, done)
   local function close()
     if api.nvim_win_is_valid(win) then
       api.nvim_win_close(win, true)
+    end
+  end
+  if pane then
+    -- however the box closes, the pane goes with it
+    api.nvim_create_autocmd("WinClosed", {
+      pattern = tostring(win),
+      once = true,
+      callback = function()
+        vim.schedule(function()
+          if api.nvim_win_is_valid(pane) then
+            api.nvim_win_close(pane, true)
+          end
+        end)
+      end,
+    })
+    local pbuf = api.nvim_win_get_buf(pane)
+    for _, lhs in ipairs({ "<Tab>", "q", "<Esc>" }) do
+      vim.keymap.set("n", lhs, function()
+        if api.nvim_win_is_valid(win) then
+          api.nvim_set_current_win(win)
+        end
+      end, { buffer = pbuf, nowait = true })
     end
   end
   local function pick()
@@ -684,6 +742,22 @@ local function choose(o, done)
       move(sel)
     end
   end)
+  if pane then
+    for lhs, keys in pairs({ ["<C-d>"] = "\4", ["<C-u>"] = "\21" }) do
+      map(lhs, function()
+        if api.nvim_win_is_valid(pane) then
+          api.nvim_win_call(pane, function()
+            vim.cmd("normal! " .. keys)
+          end)
+        end
+      end)
+    end
+    map("<Tab>", function()
+      if api.nvim_win_is_valid(pane) then
+        api.nvim_set_current_win(pane)
+      end
+    end)
+  end
   map("<C-s>", pick)
   -- Enter does nothing here
   map("<CR>", function() end)
@@ -801,6 +875,49 @@ local function describe_permission(params)
   return string.format("Claude wants to use %s:\n%s", name, json)
 end
 
+-- What the idea's run changed so far, as diff lines for the pane over its
+-- questions: the note against the snapshot taken when the run started (what
+-- <leader>ad shows, my own typing since then included), then each Edit,
+-- MultiEdit and Write to other files from the run's tool calls (on_event), so
+-- a commit in between doesn't hide them. Edits made with Bash (sed, scripts)
+-- don't show. nil when nothing changed
+local function run_changes(idea)
+  local out = {}
+  local function add(header, before, after)
+    local d = vim.diff(before, after, { result_type = "unified", ctxlen = 3 })
+    if d ~= "" then
+      vim.list_extend(out, { "--- " .. header, "+++ " .. header })
+      vim.list_extend(out, vim.split(vim.trim(d), "\n", { plain = true }))
+      table.insert(out, "")
+    end
+  end
+  local function text(s)
+    s = s or ""
+    return s:sub(-1) == "\n" and s or s .. "\n"
+  end
+  if idea.snapshot and api.nvim_buf_is_valid(idea.buf) then
+    add(
+      vim.fn.fnamemodify(idea.note, ":~"),
+      text(table.concat(idea.snapshot.lines, "\n")),
+      text(table.concat(lines_of(idea.buf, 0, -1), "\n"))
+    )
+  end
+  for _, e in ipairs(idea.edits or {}) do
+    local input = e.input or {}
+    local path = vim.fn.fnamemodify(input.file_path or "?", ":~")
+    if e.name == "Write" then
+      add(path .. " (written whole)", "", text(input.content))
+    elseif e.name == "MultiEdit" then
+      for _, m in ipairs(input.edits or {}) do
+        add(path, text(m.old_string), text(m.new_string))
+      end
+    else
+      add(path, text(input.old_string), text(input.new_string))
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 -- auto = it opened by itself, its first box ignores keys for half a second
 local function open_request(req, auto)
   local idea = req.idea
@@ -855,6 +972,9 @@ local function open_request(req, auto)
       multi = q.multiSelect,
       custom = "Type my own answer…",
       on_goto = on_goto,
+      preview = function()
+        return run_changes(idea)
+      end,
       guard = auto and i == 1,
     }, function(answer)
       if not answer then
@@ -1370,6 +1490,23 @@ local function on_event(idea, ev)
       if item.type == "tool_use" then
         idea.activity = describe_tool(item.name, item.input)
         render(idea)
+        -- file edits for the pane over questions (run_changes)
+        if item.name == "Edit" or item.name == "MultiEdit" or item.name == "Write" then
+          idea.edits = idea.edits or {}
+          table.insert(idea.edits, { id = item.id, name = item.name, input = item.input })
+        end
+      end
+    end
+  elseif ev.type == "user" and ev.message and type(ev.message.content) == "table" then
+    -- a denied or failed edit didn't change the file
+    for _, item in ipairs(ev.message.content) do
+      if item.type == "tool_result" and item.is_error then
+        for i, e in ipairs(idea.edits or {}) do
+          if e.id == item.tool_use_id then
+            table.remove(idea.edits, i)
+            break
+          end
+        end
       end
     end
   elseif ev.type == "result" then
@@ -1918,6 +2055,7 @@ dispatch = function(idea, quiet)
 
   -- the note as it was before this run, for <leader>ad
   idea.snapshot = { lines = lines_of(idea.buf, 0, -1), at = os.time() }
+  idea.edits = {} -- this run's file edits, for the pane over its questions
 
   local listed, with_images = {}, false
   for i, b in ipairs(blocks) do

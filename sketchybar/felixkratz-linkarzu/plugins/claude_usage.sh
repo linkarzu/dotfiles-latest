@@ -110,20 +110,22 @@ wait
 # One tab separated row per limit: name, percent, reset time, time left for the
 # popup and for the bar. The reset time is the clock time when it's within a day,
 # with the weekday otherwise. Time left is "2h58m", with days in front past a
-# day, "1d 17h 21m" in the popup and only "1d17h" on the bar so it fits.
+# day, "1d 17h 21m" in the popup and only "1d17h" on the bar so it fits. A
+# window whose reset already passed is all "--": its numbers are from before the
+# reset, kept because the fetch failed, usually an expired token overnight.
 rows() {
   [[ -f "$1" ]] || return
   jq -r --argjson now "$now" "
     def pad: tostring | if length < 2 then \"0\" + . else . end;
     $2
+    | (.resets != null and .resets <= \$now) as \$past
     | [
         .name,
-        (.percent | round | tostring),
-        (if .resets == null then \"--\"
+        (if \$past then \"--\" else .percent | round | tostring end),
+        (if .resets == null or \$past then \"--\"
          elif .resets - \$now < 86400 then .resets | localtime | strftime(\"%H:%M\")
          else .resets | localtime | strftime(\"%a %H:%M\") end),
-        (if .resets == null then [\"--\", \"--\"] else .resets - \$now
-          | if . < 0 then 0 else . end
+        (if .resets == null or \$past then [\"--\", \"--\"] else .resets - \$now
           | (. / 60 | ceil) as \$m
           | (\$m / 1440 | floor) as \$d | (\$m % 1440 / 60 | floor) as \$h
           | if \$d > 0 then [\"\\(\$d)d \\(\$h)h \\(\$m % 60)m\", \"\\(\$d)d\\(\$h)h\"]

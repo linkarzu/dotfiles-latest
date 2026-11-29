@@ -41,8 +41,9 @@
 --   of them) or <leader>au (this one, or back from the archive file), see
 --   "archive" below. <leader>ah still lists them, tagged archived
 -- - An idea whose last run ended "Result: Pending: ..." shows ◷ pending in
---   <leader>ah too, <leader>ap lists only those from every note, and opening
---   today's daily note warns once a day when other days have some
+--   <leader>ah too, <leader>ap lists only those from every note, opening
+--   today's daily note warns once a day when other days have some, and the
+--   kitty tab shows how many in yellow (claude_ideas_pending)
 
 local M = {}
 
@@ -397,8 +398,13 @@ end
 -- The same vars put this Neovim window in SketchyBar's agent popup
 -- (kitty/scripts/kitty-opencode-sessions.sh lists it as a CL row), with
 -- claude_ideas_title naming the idea that needs me, finished or is working.
--- SketchyBar is told right away, as the Claude Code hook does
+-- SketchyBar is told right away, as the Claude Code hook does.
+-- claude_ideas_pending is how many ideas in my notes ended "Pending:"
+-- (refresh_pending), tab_bar.py draws it in yellow on this tab
 local published
+-- ideas whose last run ended pending, in every note, set by refresh_pending
+local pending_count = 0
+local refresh_pending
 local function publish()
   -- a question or answer shows in lualine now, not on its next 1 s refresh
   pcall(function()
@@ -425,6 +431,7 @@ local function publish()
     "claude_ideas_waiting=" .. waiting,
     "claude_ideas_reason=" .. reason,
     "claude_ideas_title=" .. (title or ""),
+    "claude_ideas_pending=" .. pending_count,
   }
   local key = table.concat(vars, " ")
   if key == published then
@@ -1791,6 +1798,7 @@ local function finish(idea, code, stderr)
   end
   render(idea)
   publish()
+  refresh_pending()
 
   -- the idea waiting longest for this repo goes next, before my own new lines
   -- (they queue behind it), so one busy idea can't keep a repo to itself
@@ -4332,7 +4340,10 @@ function M.history(opts)
       if item.status then
         table.insert(ret, { "  " .. item.status, "ClaudeIdeasWorking" })
       elseif item.pending then
-        table.insert(ret, { "  ◷ pending" .. (item.pending ~= "" and " · " .. item.pending or ""), "ClaudeIdeasPending" })
+        table.insert(
+          ret,
+          { "  ◷ pending" .. (item.pending ~= "" and " · " .. item.pending or ""), "ClaudeIdeasPending" }
+        )
       end
       return ret
     end,
@@ -4413,7 +4424,8 @@ local function warn_pending(buf)
   if #list == 0 then
     return
   end
-  local lines = { (#list == 1 and "1 idea" or #list .. " ideas") .. " pending from other days, <leader>ap lists them", "" }
+  local lines =
+    { (#list == 1 and "1 idea" or #list .. " ideas") .. " pending from other days, <leader>ap lists them", "" }
   for i, item in ipairs(list) do
     if i > 5 then
       table.insert(lines, "… and " .. (#list - 5) .. " more")
@@ -4424,6 +4436,41 @@ local function warn_pending(buf)
     table.insert(lines, "◷ " .. day .. "  " .. item.title .. left)
   end
   vim.notify(table.concat(lines, "\n"), vim.log.levels.WARN, { title = "Claude ideas" })
+end
+
+-- The notes root of the daily notes I'm working in (personal or work, by
+-- the cwd), where the pending count looks for ideas
+local function notes_root()
+  local dir = require("config.modules.daily_note").dir_for_cwd()
+  return vim.fs.root(dir, ".git") or dir
+end
+
+-- Counts the ideas whose last run ended pending (archived ones left out) and
+-- publishes it for the kitty tab. Runs on startup, when a run finishes and
+-- when a note is written (archiving writes too), a moment later so several
+-- writes in a row count once. Scanning my notes takes ~20 ms
+local pending_timer
+refresh_pending = function()
+  pending_timer = pending_timer or vim.uv.new_timer()
+  pending_timer:stop()
+  pending_timer:start(
+    300,
+    0,
+    vim.schedule_wrap(function()
+      local count = 0
+      for _, item in ipairs(scan_ideas(notes_root())) do
+        if item.pending and not item.archived then
+          count = count + 1
+        end
+      end
+      -- the first count always goes out: kitty keeps the user vars of the
+      -- last Neovim that ran in this window
+      if count ~= pending_count or not published then
+        pending_count = count
+        publish()
+      end
+    end)
+  )
 end
 
 local function register_snippets()
@@ -4608,6 +4655,14 @@ function M.setup()
       warn_pending(buf)
     end
   end
+  api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    pattern = "*.md",
+    callback = function()
+      refresh_pending()
+    end,
+  })
+  refresh_pending()
   api.nvim_create_autocmd("FocusGained", {
     group = group,
     callback = function()
@@ -4663,6 +4718,7 @@ function M.setup()
       end
       phones = {}
       requests, unseen, unseen_title, queue = {}, nil, nil, {}
+      pending_count = 0
       for _, idea in pairs(ideas) do
         idea.job = nil
       end
@@ -4692,6 +4748,9 @@ M._queue = function()
 end
 M._finish = finish
 M._warn_pending = warn_pending
+M._pending_count = function()
+  return pending_count
+end
 M._panel = panel
 M._panel_render = function(keep)
   view_render(panel, keep)

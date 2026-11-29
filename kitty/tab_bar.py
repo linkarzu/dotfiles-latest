@@ -5,6 +5,7 @@
 
 import math
 import os
+import re
 import traceback
 
 from kitty.fast_data_types import Screen, get_boss, get_options, os_window_font_size
@@ -66,6 +67,42 @@ def agent_dot(tab_id: int, fmt) -> str:
     return ""
 
 
+# How many Claude ideas in my notes ended "Result: Pending: ...", from the
+# claude_ideas_pending user var neobean's claude_ideas.lua sets on Neovim's
+# window, drawn as a bare number after the status dot on Neovim's tab. Yellow
+# is linkarzu_color12 (DiagnosticWarn in Neovim), read from the active
+# colorscheme since kitty's own yellow slot (color3) is linkarzu_color05,
+# a lime. Read again only when the colorscheme file changes
+colorscheme_file = os.path.expanduser("~/github/dotfiles-latest/colorscheme/active/active-colorscheme.sh")
+pending_yellow = {"mtime": None, "color": "_f1fc79"}
+
+
+def yellow() -> str:
+    try:
+        mtime = os.path.getmtime(colorscheme_file)
+        if mtime != pending_yellow["mtime"]:
+            with open(colorscheme_file) as f:
+                found = re.search(r"^linkarzu_color12=#?([0-9a-fA-F]{6})", f.read(), re.M)
+            pending_yellow["mtime"] = mtime
+            pending_yellow["color"] = "_" + found.group(1).lower() if found else "_f1fc79"
+    except OSError:
+        pass
+    return pending_yellow["color"]
+
+
+def pending_count(tab_id: int, fmt) -> str:
+    tab = get_boss().tab_for_id(tab_id)
+    if tab is None:
+        return ""
+    count = 0
+    for w in tab:
+        try:
+            count = max(count, int(w.user_vars.get("claude_ideas_pending", "0") or 0))
+        except ValueError:
+            pass
+    return f"{getattr(fmt.fg, yellow())}{count}{fmt.fg.tab} " if count else ""
+
+
 # Logo drawn after the title of a tab running one of these programs, the
 # agent status dot goes on the left so the logo goes on the right. The Claude
 # glyph (cod-claude) and its orange are the ones the SketchyBar Claude usage
@@ -99,7 +136,8 @@ def draw_title(data: dict) -> str:
         tab = get_boss().tab_for_id(data["tab_id"])
         exe = os.path.basename((tab and tab.get_exe_of_active_window(oldest=True)) or "")
         name = wd if exe.lstrip("-") in ("", "zsh") else exe
-        return agent_dot(data["tab_id"], data["fmt"]) + name + program_glyph(exe, data["fmt"])
+        dot = agent_dot(data["tab_id"], data["fmt"]) + pending_count(data["tab_id"], data["fmt"])
+        return dot + name + program_glyph(exe, data["fmt"])
     except Exception:
         # Logged so the cause can be found
         with open(os.path.expanduser("~/.cache/kitty-tab-bar.log"), "a") as f:

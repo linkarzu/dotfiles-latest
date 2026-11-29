@@ -35,7 +35,9 @@ agent_states = (
     ("needs_you", "●", "color1"),
     ("error", "✗", "color1"),
     ("done", "●", "color2"),
-    ("working", "◐", "color6"),
+    # nf-fa-circle_half_stroke: ◐ isn't in JetBrainsMono Nerd Font, its
+    # fallback font drew it lower than ●
+    ("working", "\uf042", "color6"),
 )
 agent_prefixes = ("claude", "opencode", "claude_ideas")
 
@@ -69,8 +71,12 @@ def agent_dot(tab_id: int, fmt) -> str:
 
 # How many Claude ideas in my notes ended "Result: Pending: ...", from the
 # claude_ideas_pending user var neobean's claude_ideas.lua sets on Neovim's
-# window, drawn as a bare number after the status dot on Neovim's tab. Yellow
-# is linkarzu_color12 (DiagnosticWarn in Neovim), read from the active
+# window, drawn as a filled circle with the number in it (❷, one cell, the
+# size of the status dot) in yellow, after the status dot on Neovim's tab,
+# a space on each side. Unicode has them up to 20, past
+# that it's the plain number. A block or pill background was too big for the
+# tab. Yellow is linkarzu_color12 (DiagnosticWarn in
+# Neovim), read from the active
 # colorscheme since kitty's own yellow slot (color3) is linkarzu_color05,
 # a lime. Read again only when the colorscheme file changes
 colorscheme_file = os.path.expanduser("~/github/dotfiles-latest/colorscheme/active/active-colorscheme.sh")
@@ -90,7 +96,7 @@ def yellow() -> str:
     return pending_yellow["color"]
 
 
-def pending_count(tab_id: int, fmt) -> str:
+def pending_circle(tab_id: int, fmt) -> str:
     tab = get_boss().tab_for_id(tab_id)
     if tab is None:
         return ""
@@ -100,7 +106,16 @@ def pending_count(tab_id: int, fmt) -> str:
             count = max(count, int(w.user_vars.get("claude_ideas_pending", "0") or 0))
         except ValueError:
             pass
-    return f"{getattr(fmt.fg, yellow())}{count}{fmt.fg.tab} " if count else ""
+    if not count:
+        return ""
+    # ❶ to ❿ (U+2776), ⓫ to ⓴ (U+24EB)
+    if count <= 10:
+        glyph = chr(0x2775 + count)
+    elif count <= 20:
+        glyph = chr(0x24EB + count - 11)
+    else:
+        glyph = str(count)
+    return f"{getattr(fmt.fg, yellow())}{glyph}{fmt.fg.tab} "
 
 
 # Logo drawn after the title of a tab running one of these programs, the
@@ -136,8 +151,8 @@ def draw_title(data: dict) -> str:
         tab = get_boss().tab_for_id(data["tab_id"])
         exe = os.path.basename((tab and tab.get_exe_of_active_window(oldest=True)) or "")
         name = wd if exe.lstrip("-") in ("", "zsh") else exe
-        dot = agent_dot(data["tab_id"], data["fmt"]) + pending_count(data["tab_id"], data["fmt"])
-        return dot + name + program_glyph(exe, data["fmt"])
+        dots = agent_dot(data["tab_id"], data["fmt"]) + pending_circle(data["tab_id"], data["fmt"])
+        return dots + name + program_glyph(exe, data["fmt"])
     except Exception:
         # Logged so the cause can be found
         with open(os.path.expanduser("~/.cache/kitty-tab-bar.log"), "a") as f:

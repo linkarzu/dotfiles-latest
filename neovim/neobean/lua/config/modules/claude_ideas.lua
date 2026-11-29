@@ -43,7 +43,10 @@
 -- - An idea whose last run ended "Result: Pending: ..." shows ◷ pending in
 --   <leader>ah too, <leader>ap lists only those from every note, opening
 --   today's daily note warns once a day when other days have some, and the
---   kitty tab shows how many in yellow (claude_ideas_pending)
+--   kitty tab shows how many in yellow (claude_ideas_pending). Something
+--   else can settle it with a newer log entry: Meeting Manager's <leader>mys
+--   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
+--   the idea a livestream block sits in, and the reload clears the tag
 
 local M = {}
 
@@ -2423,20 +2426,36 @@ end
 -- (any level, a follow-up can be newer than the entries above it) gives the
 -- time, and a result that starts with "Pending:" shows as pending
 -- The newest entry with a "→ result" in the lines under a "### Claude log":
--- { hh, mm, summary }, nil when no run has finished
-local function newest_result(log_lines)
+-- { hh, mm, summary }, nil when no run has finished. Two top-level entries go
+-- by their place (the top one in a log=newest log, newest_first, the bottom
+-- one otherwise), since the time has no day: Meeting Manager's "Scheduled
+-- with <leader>mys" entry the morning after a run that ended "Pending:" in the
+-- evening must still win. A follow-up goes by its time
+local function newest_result(log_lines, newest_first)
   local best
   local item
+  local function newer(a, b)
+    if a.top and b.top then
+      return not newest_first
+    end
+    return a.time > b.time
+  end
   local function close()
-    if item and item.text:find("→", 1, true) and (not best or item.time > best.time) then
+    if item and item.text:find("→", 1, true) and (not best or newer(item, best)) then
       best = item
     end
   end
   for _, line in ipairs(log_lines) do
-    local hh, mm, rest = line:match("^%s*[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
+    local indent, hh, mm, rest = line:match("^(%s*)[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
     if hh then
       close()
-      item = { time = tonumber(hh) * 60 + tonumber(mm), hh = tonumber(hh), mm = tonumber(mm), text = rest }
+      item = {
+        time = tonumber(hh) * 60 + tonumber(mm),
+        hh = tonumber(hh),
+        mm = tonumber(mm),
+        text = rest,
+        top = indent == "",
+      }
     elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
       item.text = item.text .. " " .. vim.trim(line)
     else
@@ -2455,9 +2474,19 @@ local function restore_status(buf)
   for _, h in ipairs(headings(buf)) do
     local sec = h.level == 2 and section(buf, h.row)
     local known = sec and sec.meta and sec.meta.session and ideas[sec.meta.session]
-    if sec and sec.meta and sec.meta.session and sec.log_row and not (known and (known.status or known.job)) then
-      local best = newest_result(lines_of(buf, sec.log_row + 1, sec.last + 1))
-      if best then
+    -- a pending or done idea this Neovim knows follows its log too, which
+    -- something else can add to (Meeting Manager's <leader>mys scheduling a
+    -- livestream block in it); stopped, error and running ones keep their status
+    local settled = known and not known.job and (known.status == "pending" or known.status == "done")
+    if sec and sec.meta and sec.meta.session and sec.log_row and (settled or not (known and known.status)) then
+      local best = newest_result(lines_of(buf, sec.log_row + 1, sec.last + 1), sec.meta.log == "newest")
+      local changed = best
+        and not (
+          settled
+          and known.status == (is_pending(best.summary) and "pending" or "done")
+          and known.pending_why == pending_why(best.summary)
+        )
+      if changed then
         local idea = idea_for(buf, sec)
         local t = os.date("*t")
         idea.status = is_pending(best.summary) and "pending" or "done"
@@ -4234,7 +4263,10 @@ local function pending_left(session, lines, head)
       log = {}
     end
   end
-  local best = log and newest_result(log)
+  local meta = vim.iter(vim.list_slice(lines, head + 1, head + 3)):find(function(line)
+    return line:match("^<!%-%- claude ") ~= nil
+  end)
+  local best = log and newest_result(log, meta ~= nil and meta:match("log=newest") ~= nil)
   return best and is_pending(best.summary) and (pending_why(best.summary) or "") or nil
 end
 
@@ -4662,6 +4694,19 @@ function M.setup()
       refresh_pending()
     end,
   })
+  -- a note something else changed on disk (Meeting Manager's <leader>mys
+  -- logging "Scheduled" in a pending idea) and autoread reloaded: its tags
+  -- and the kitty pending count follow the new log
+  api.nvim_create_autocmd("FileChangedShellPost", {
+    group = group,
+    pattern = "*.md",
+    callback = function(ev)
+      vim.schedule(function()
+        restore_status(ev.buf)
+        refresh_pending()
+      end)
+    end,
+  })
   refresh_pending()
   api.nvim_create_autocmd("FocusGained", {
     group = group,
@@ -4748,6 +4793,8 @@ M._queue = function()
 end
 M._finish = finish
 M._warn_pending = warn_pending
+M._restore_status = restore_status
+M._pending_left = pending_left
 M._pending_count = function()
   return pending_count
 end

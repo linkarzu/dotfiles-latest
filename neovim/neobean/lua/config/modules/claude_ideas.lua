@@ -40,6 +40,9 @@
 -- - Done ideas move to an archive file next to the note with <leader>aA (all
 --   of them) or <leader>au (this one, or back from the archive file), see
 --   "archive" below. <leader>ah still lists them, tagged archived
+-- - An idea whose last run ended "Result: Pending: ..." shows ◷ pending in
+--   <leader>ah too, <leader>ap lists only those from every note, and opening
+--   today's daily note warns once a day when other days have some
 
 local M = {}
 
@@ -2409,6 +2412,32 @@ end
 -- its status comes from the Claude log: the newest entry with a "→ result"
 -- (any level, a follow-up can be newer than the entries above it) gives the
 -- time, and a result that starts with "Pending:" shows as pending
+-- The newest entry with a "→ result" in the lines under a "### Claude log":
+-- { hh, mm, summary }, nil when no run has finished
+local function newest_result(log_lines)
+  local best
+  local item
+  local function close()
+    if item and item.text:find("→", 1, true) and (not best or item.time > best.time) then
+      best = item
+    end
+  end
+  for _, line in ipairs(log_lines) do
+    local hh, mm, rest = line:match("^%s*[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
+    if hh then
+      close()
+      item = { time = tonumber(hh) * 60 + tonumber(mm), hh = tonumber(hh), mm = tonumber(mm), text = rest }
+    elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
+      item.text = item.text .. " " .. vim.trim(line)
+    else
+      close()
+      item = nil
+    end
+  end
+  close()
+  return best and { hh = best.hh, mm = best.mm, summary = vim.trim(best.text:match("→%s*(.*)$") or "") }
+end
+
 local function restore_status(buf)
   if not api.nvim_buf_is_valid(buf) then
     return
@@ -2417,32 +2446,12 @@ local function restore_status(buf)
     local sec = h.level == 2 and section(buf, h.row)
     local known = sec and sec.meta and sec.meta.session and ideas[sec.meta.session]
     if sec and sec.meta and sec.meta.session and sec.log_row and not (known and (known.status or known.job)) then
-      local best
-      local item
-      local function close()
-        if item and item.text:find("→", 1, true) and (not best or item.time > best.time) then
-          best = item
-        end
-      end
-      for _, line in ipairs(lines_of(buf, sec.log_row + 1, sec.last + 1)) do
-        local hh, mm, rest = line:match("^%s*[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
-        if hh then
-          close()
-          item = { time = tonumber(hh) * 60 + tonumber(mm), hh = tonumber(hh), mm = tonumber(mm), text = rest }
-        elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
-          item.text = item.text .. " " .. vim.trim(line)
-        else
-          close()
-          item = nil
-        end
-      end
-      close()
+      local best = newest_result(lines_of(buf, sec.log_row + 1, sec.last + 1))
       if best then
         local idea = idea_for(buf, sec)
-        local summary = vim.trim(best.text:match("→%s*(.*)$") or "")
         local t = os.date("*t")
-        idea.status = is_pending(summary) and "pending" or "done"
-        idea.pending_why = pending_why(summary)
+        idea.status = is_pending(best.summary) and "pending" or "done"
+        idea.pending_why = pending_why(best.summary)
         idea.finished = os.time({ year = t.year, month = t.month, day = t.day, hour = best.hh, min = best.mm })
         render(idea)
       end
@@ -4178,35 +4187,74 @@ local prompt_reach = {
   "<leader>aa sends every @cl; of the H2 under the cursor.",
 }
 
--- <leader>ah: every idea in the notes under the cwd (their hidden
--- "<!-- claude session=... -->" lines), the one Claude worked on last first
--- (its transcript's time, the note's when it has none), pending prompts or
--- not, to jump back into an idea from another day
-function M.history()
+-- A note's lines, from its buffer when it's loaded (it can have changes not
+-- written yet), from disk otherwise
+local function note_lines(file)
+  local path = vim.fs.normalize(file)
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf)) == path then
+      return lines_of(buf, 0, -1)
+    end
+  end
+  return vim.fn.readfile(file)
+end
+
+-- What's left of an idea whose last run ended in "Result: Pending: ...", ""
+-- when it didn't say, nil when it isn't pending. Neovim's own status when it
+-- knows the idea (a run in this session, or the heading tag of a note I
+-- opened), otherwise the newest result in its Claude log, like
+-- restore_status. head is its H2's row in lines (1-based)
+local function pending_left(session, lines, head)
+  local idea = ideas[session]
+  if idea and (idea.job or idea.status) then
+    return not idea.job and idea.status == "pending" and (idea.pending_why or "") or nil
+  end
+  local fence, log = false, nil
+  for r = head + 1, #lines do
+    local line = lines[r]
+    if line:match("^%s*```") or line:match("^%s*~~~") then
+      fence = not fence
+    end
+    if not fence and line:match("^##?%s") then
+      break
+    end
+    if log then
+      table.insert(log, line)
+    elseif line == log_heading then
+      log = {}
+    end
+  end
+  local best = log and newest_result(log)
+  return best and is_pending(best.summary) and (pending_why(best.summary) or "") or nil
+end
+
+-- Every idea in the notes under root (their hidden "<!-- claude
+-- session=... -->" lines), the one Claude worked on last first (its
+-- transcript's time, the note's when it has none)
+local function scan_ideas(root)
   local result = vim
     .system({
       "rg",
-      "--no-heading",
-      "--line-number",
+      "--files-with-matches",
       "--no-ignore",
       "--glob",
       "*.md",
-      "--only-matching",
       "<!-- claude .*-->",
-      vim.fn.getcwd(),
+      root,
     }, { text = true })
     :wait()
-  local items, files = {}, {}
-  for line in (result.stdout or ""):gmatch("[^\n]+") do
-    local file, row, meta_text = line:match("^(.-):(%d+):<!%-%- claude (.-) %-%->")
-    local meta = meta_text and parse_meta(meta_text)
-    if meta and meta.session then
-      row = tonumber(row)
-      files[file] = files[file] or vim.fn.readfile(file)
+  local items = {}
+  -- rg only finds the notes, the hidden lines come from note_lines: a note
+  -- open with changes not written has its ideas on other rows than on disk
+  for file in (result.stdout or ""):gmatch("[^\n]+") do
+    local lines = note_lines(file)
+    for row, text in ipairs(lines) do
+      local meta_text = text:match("<!%-%- claude (.-) %-%->")
+      local meta = meta_text and parse_meta(meta_text)
       -- its heading: the nearest H2 above the hidden line
       local head
-      for r = row - 1, 1, -1 do
-        if files[file][r]:match("^##%s") then
+      for r = meta and meta.session and row - 1 or 0, 1, -1 do
+        if lines[r]:match("^##%s") then
           head = r
           break
         end
@@ -4216,7 +4264,7 @@ function M.history()
         local stat = vim.uv.fs_stat(path or file)
         local idea = ideas[meta.session]
         table.insert(items, {
-          title = files[file][head]:match("^##%s+(.-)%s*$"),
+          title = lines[head]:match("^##%s+(.-)%s*$"),
           file = file,
           pos = { head, 0 },
           at = stat and stat.mtime.sec or 0,
@@ -4225,22 +4273,49 @@ function M.history()
           session = meta.session,
           archived = is_archive(file),
           status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
+          pending = pending_left(meta.session, lines, head),
         })
       end
     end
   end
-  if #items == 0 then
-    vim.notify("No Claude ideas in the notes under " .. vim.fn.getcwd(), vim.log.levels.INFO, { title = "Claude" })
-    return
-  end
   table.sort(items, function(a, b)
     return a.at > b.at
   end)
+  return items
+end
+
+-- <leader>ah: every idea in the notes under the cwd, pending prompts or not,
+-- to jump back into an idea from another day. Ideas whose last run ended
+-- pending say so, with what's left. <leader>ap (opts.pending) lists only
+-- those, leaving out the archived ones
+function M.history(opts)
+  opts = opts or {}
+  local items = scan_ideas(vim.fn.getcwd())
+  if opts.pending then
+    items = vim.tbl_filter(function(item)
+      return item.pending and not item.archived
+    end, items)
+  end
+  if #items == 0 then
+    vim.notify(
+      (opts.pending and "No pending Claude ideas" or "No Claude ideas") .. " in the notes under " .. vim.fn.getcwd(),
+      vim.log.levels.INFO,
+      { title = "Claude" }
+    )
+    return
+  end
   for _, item in ipairs(items) do
-    item.text = table.concat({ item.title, item.note, item.folder, item.archived and "archived" or nil }, " ")
+    local words = { item.title, item.note, item.folder }
+    if item.archived then
+      table.insert(words, "archived")
+    end
+    if item.pending then
+      table.insert(words, "pending " .. item.pending)
+    end
+    item.text = table.concat(words, " ")
   end
   Snacks.picker({
-    title = "Claude ideas",
+    title = opts.pending and "Claude ideas pending" or "Claude ideas",
     items = items,
     format = function(item)
       local ret = {
@@ -4254,6 +4329,8 @@ function M.history()
       end
       if item.status then
         table.insert(ret, { "  " .. item.status, "ClaudeIdeasWorking" })
+      elseif item.pending then
+        table.insert(ret, { "  ◷ pending" .. (item.pending ~= "" and " · " .. item.pending or ""), "ClaudeIdeasPending" })
       end
       return ret
     end,
@@ -4301,6 +4378,52 @@ end
 -- ;cl types "- @cl; " (a bullet, the way I write them), ;newcl starts a new
 -- idea (M.new_section), registered here like the ;livestream snippets so they
 -- go with the switch file too
+-- The notes root of today's daily note (personal or work), nil for any
+-- other note
+local function today_root(buf)
+  local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
+  local daily_note = require("config.modules.daily_note")
+  for _, dir in ipairs({ daily_note.personal_dir, daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false }) do
+    if dir and vim.fs.normalize(daily_note.today_path(dir)) == path then
+      return vim.fs.root(path, ".git") or dir
+    end
+  end
+end
+
+-- Opening today's daily note warns me when ideas in other notes ended
+-- pending, once a day: their ◷ tag only shows in their own note, so an idea
+-- waiting on me since yesterday would stay out of sight. Archived ones
+-- don't count, <leader>au on an idea I no longer need silences it
+local warned = {}
+local function warn_pending(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
+  local root = not warned[path] and today_root(buf)
+  if not root then
+    return
+  end
+  warned[path] = true
+  local list = vim.tbl_filter(function(item)
+    return item.pending and not item.archived and vim.fs.normalize(item.file) ~= path
+  end, scan_ideas(root))
+  if #list == 0 then
+    return
+  end
+  local lines = { (#list == 1 and "1 idea" or #list .. " ideas") .. " pending from other days, <leader>ap lists them", "" }
+  for i, item in ipairs(list) do
+    if i > 5 then
+      table.insert(lines, "… and " .. (#list - 5) .. " more")
+      break
+    end
+    local day = item.note:match("^%d%d%d%d%-(%d%d%-%d%d)") or item.note
+    local left = item.pending ~= "" and " · " .. shorten(item.pending, 40) or ""
+    table.insert(lines, "◷ " .. day .. "  " .. item.title .. left)
+  end
+  vim.notify(table.concat(lines, "\n"), vim.log.levels.WARN, { title = "Claude ideas" })
+end
+
 local function register_snippets()
   local ok, ls = pcall(require, "luasnip")
   if not ok then
@@ -4470,6 +4593,7 @@ function M.setup()
         pending[ev.buf] = nil
         conceal_meta(ev.buf)
         restore_status(ev.buf)
+        warn_pending(ev.buf)
       end, 200)
     end,
   })
@@ -4479,6 +4603,7 @@ function M.setup()
     if api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf):match("%.md$") then
       conceal_meta(buf)
       restore_status(buf)
+      warn_pending(buf)
     end
   end
   api.nvim_create_autocmd("FocusGained", {
@@ -4564,6 +4689,7 @@ M._queue = function()
   return queue
 end
 M._finish = finish
+M._warn_pending = warn_pending
 M._panel = panel
 M._panel_render = function(keep)
   view_render(panel, keep)

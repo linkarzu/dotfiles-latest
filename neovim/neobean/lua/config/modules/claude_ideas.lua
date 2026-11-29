@@ -1537,12 +1537,14 @@ end
 
 -- A run that ends with "Result: Pending: ..." left the request unfinished
 local function is_pending(summary)
-  return summary:lower():match("^pending%f[%A]") ~= nil
+  -- the colon too: a result that only starts with the word ("Pending ideas
+  -- warning on ...") is a done run talking about pending things
+  return summary:lower():match("^pending%s*:") ~= nil
 end
 
 -- What's left of a pending run: its "Pending: ..." result without the word
 local function pending_why(summary)
-  return is_pending(summary) and vim.trim(summary:sub(8):gsub("^%s*:", "")) or nil
+  return is_pending(summary) and vim.trim((summary:gsub("^%a+%s*:", ""))) or nil
 end
 
 local function clear_inflight(idea)

@@ -357,11 +357,12 @@ end
 local function idea_status(idea)
   if #idea_requests(idea) > 0 then
     return "● question waiting", "ClaudeIdeasQuestion"
-  elseif idea.queued then
-    return "◌ queued after " .. idea.queued.after, "ClaudeIdeasSent"
   elseif idea.job then
     local text = "◐ working " .. elapsed(os.time() - idea.started)
-    if idea.activity then
+    if idea.lock_wait then
+      -- its next file change waits for another idea of the repo (write lock)
+      text = text .. " · ⏳ waiting to write after " .. idea.lock_wait
+    elseif idea.activity then
       text = text .. " · " .. idea.activity
     end
     return text, "ClaudeIdeasWorking"
@@ -1710,7 +1711,7 @@ local function log_prompts(idea, summary)
 end
 
 -- The repo an idea works in (git root of its folder, the folder itself
--- outside git); ideas of one repo run one at a time
+-- outside git); its ideas write there one at a time (write lock below)
 local repo_roots = {}
 local function repo_of(cwd)
   if not repo_roots[cwd] then
@@ -1720,24 +1721,48 @@ local function repo_of(cwd)
   return repo_roots[cwd]
 end
 
--- The idea already running in that repo, if any
-local function running_in(root, except)
-  for _, other in pairs(ideas) do
-    if other ~= except and other.job and other.root == root then
-      return other
-    end
-  end
+-- Write lock: ideas of one repo all start right away, so one can read,
+-- investigate and ask me things while another works there, but only one
+-- changes files at a time. The PreToolUse hook claude-ideas-write-lock.py
+-- (passed with --settings on every run) takes the repo's lock on a run's
+-- first write, makes another idea's write wait for it ("waiting to write
+-- after <idea>" on its heading, from <lock>.wait/<session>), and finish
+-- releases it when the run ends
+local write_hook = vim.fn.expand("~/github/dotfiles-latest/claude/claude-ideas-write-lock.py")
+local lock_root = vim.fn.stdpath("cache") .. "/claude-ideas-locks"
+local function write_lock(root)
+  return lock_root .. "/" .. vim.fn.fnamemodify(root, ":t") .. "-" .. vim.fn.sha256(root):sub(1, 12)
 end
 
--- The idea that has waited longest for that repo
-local function next_queued(root)
-  local pick
-  for _, other in pairs(ideas) do
-    if other.queued and other.queued.root == root and (not pick or other.queued.at < pick.queued.at) then
-      pick = other
+-- The idea whose write this run is waiting behind, nil when it isn't waiting
+local function lock_waiting_for(idea)
+  if not idea.lock then
+    return nil
+  end
+  local f = io.open(idea.lock .. ".wait/" .. idea.session)
+  if not f then
+    return nil
+  end
+  local holder = f:read("*l")
+  f:close()
+  return holder ~= "" and holder or "another idea"
+end
+
+-- The run ended: its lock goes, and a wait file its hook left behind
+local function release_lock(idea)
+  if not idea.lock then
+    return
+  end
+  local f = io.open(idea.lock .. "/owner")
+  if f then
+    local owner = f:read("*l")
+    f:close()
+    if owner == idea.session then
+      vim.fn.delete(idea.lock, "rf")
     end
   end
-  return pick
+  os.remove(idea.lock .. ".wait/" .. idea.session)
+  idea.lock_wait = nil
 end
 
 -- The writer lock (obs-meeting-manager scripts/issue-workflow-lock.sh) this run
@@ -1763,6 +1788,8 @@ local function finish(idea, code, stderr)
   idea.job = nil
   idea.finished = os.time()
   idea.activity = nil
+  -- another idea of the repo waiting to write goes on now
+  release_lock(idea)
   for _, req in ipairs(idea_requests(idea)) do
     req.respond(nil, "The run ended")
     remove_request(req)
@@ -1803,14 +1830,6 @@ local function finish(idea, code, stderr)
   publish()
   refresh_pending()
 
-  -- the idea waiting longest for this repo goes next, before my own new lines
-  -- (they queue behind it), so one busy idea can't keep a repo to itself
-  local waiting = idea.root and next_queued(idea.root)
-  if waiting then
-    waiting.queued = nil
-    dispatch(waiting, true)
-  end
-
   -- reopen it for the phone once nothing else is about to run it
   if idea.status ~= "stopped" then
     vim.defer_fn(function()
@@ -1839,6 +1858,7 @@ local function tick()
   for _, idea in pairs(ideas) do
     if idea.job then
       working = true
+      idea.lock_wait = lock_waiting_for(idea)
       render(idea)
     end
   end
@@ -1918,7 +1938,7 @@ local function phone_stop(idea, done)
 end
 
 phone_start = function(idea)
-  if idea.job or idea.queued or phones[idea.session] or not session_exists(idea.session) then
+  if idea.job or phones[idea.session] or not session_exists(idea.session) then
     return
   end
   if open_sessions()[idea.session] or vim.fn.isdirectory(idea.cwd) == 0 or not start_server() then
@@ -1989,16 +2009,6 @@ local function stray_phone(session)
 end
 
 dispatch = function(idea, quiet)
-  if idea.queued then
-    if not quiet then
-      vim.notify(
-        idea.title .. ": queued, starts when " .. idea.queued.after .. " finishes",
-        vim.log.levels.INFO,
-        { title = "Claude" }
-      )
-    end
-    return
-  end
   if idea.job then
     if not quiet then
       vim.notify(idea.title .. ": still working, new @claude lines go out when it finishes", vim.log.levels.INFO, {
@@ -2025,24 +2035,10 @@ dispatch = function(idea, quiet)
     vim.notify(idea.title .. ": folder not found: " .. idea.cwd, vim.log.levels.ERROR, { title = "Claude" })
     return
   end
-  -- one run per repo: another idea working there makes this one wait its turn
-  -- (finish starts it), ideas in other repos run alongside
-  local root = repo_of(idea.cwd)
-  local busy = running_in(root, idea)
-  if busy then
-    idea.queued = { root = root, after = busy.title, at = vim.uv.hrtime() }
-    render(idea)
-    publish()
-    if not quiet then
-      vim.notify(
-        idea.title .. ": queued, " .. busy.title .. " is working in the same repo",
-        vim.log.levels.INFO,
-        { title = "Claude" }
-      )
-    end
-    return
-  end
-  idea.root = root
+  -- another idea working in the same repo doesn't hold this one back, only
+  -- their writes take turns (write lock)
+  idea.root = repo_of(idea.cwd)
+  idea.lock = write_lock(idea.root)
   if phones[idea.session] then
     return phone_stop(idea, function()
       dispatch(idea, quiet)
@@ -2157,6 +2153,28 @@ dispatch = function(idea, quiet)
   if with_images then
     vim.list_extend(cmd, { "--add-dir", image_dir })
   end
+  -- the write lock's hook, with a timeout past its own 3500 s wait: a hook
+  -- that times out lets the tool run anyway
+  vim.list_extend(cmd, {
+    "--settings",
+    vim.json.encode({
+      hooks = {
+        PreToolUse = {
+          {
+            matcher = "Edit|Write|MultiEdit|NotebookEdit|Bash",
+            hooks = { { type = "command", command = "python3 -I " .. vim.fn.shellescape(write_hook), timeout = 3600 } },
+          },
+        },
+      },
+    }),
+  })
+  local env = claude_env()
+  env.CLAUDE_IDEAS_LOCK = idea.lock
+  env.CLAUDE_IDEAS_TITLE = idea.title
+  env.CLAUDE_IDEAS_ROOT = idea.root
+  -- what the hook lists as changed by the idea it waited for
+  local head = vim.fn.systemlist({ "git", "-C", idea.root, "rev-parse", "HEAD" })[1]
+  env.CLAUDE_IDEAS_HEAD = vim.v.shell_error == 0 and head or ""
 
   idea.started = os.time()
   idea.status = "working"
@@ -2164,7 +2182,7 @@ dispatch = function(idea, quiet)
   local stderr = {}
   local ok, job = pcall(vim.system, cmd, {
     cwd = idea.cwd,
-    env = claude_env(),
+    env = env,
     clear_env = true,
     text = true,
     stdout = function(_, data)
@@ -2819,7 +2837,7 @@ end
 -- Why an idea can't move now, nil when it can. all: only done ones
 local function cant_move(buf, sec, all)
   local idea = ideas[sec.meta.session]
-  if idea and (idea.job or idea.queued) then
+  if idea and idea.job then
     return "running"
   elseif idea and #idea_requests(idea) > 0 then
     return "question waiting"
@@ -3893,13 +3911,14 @@ function M.statusline()
       table.insert(working, idea)
     end
   end
-  local queued = 0
+  -- ideas whose next file change waits for another idea of their repo
+  local blocked = 0
   for _, idea in pairs(ideas) do
-    if idea.queued then
-      queued = queued + 1
+    if idea.job and idea.lock_wait then
+      blocked = blocked + 1
     end
   end
-  local waiting = queued > 0 and string.format(" · %d queued", queued) or ""
+  local waiting = blocked > 0 and string.format(" · %d waiting to write", blocked) or ""
   if #working == 1 then
     local idea = working[1]
     local text = string.format("◐ %s %s", shorten(idea.title, 30), elapsed(os.time() - idea.started))
@@ -4626,15 +4645,6 @@ end
 function M.stop()
   local sec = section_at_cursor(api.nvim_get_current_buf())
   local idea = sec and sec.meta and ideas[sec.meta.session]
-  if idea and idea.queued then
-    idea.queued = nil
-    render(idea)
-    publish()
-    vim.notify(idea.title .. ": taken out of the queue, its @cl lines stay unsent", vim.log.levels.INFO, {
-      title = "Claude",
-    })
-    return
-  end
   if not idea or not idea.job then
     vim.notify("No Claude working under this heading", vim.log.levels.INFO, { title = "Claude" })
     return
@@ -4741,6 +4751,8 @@ function M.setup()
       for _, idea in pairs(ideas) do
         if idea.job then
           idea.job:kill(15)
+          -- finish won't run anymore to free its repo
+          release_lock(idea)
         end
       end
       local stops = {}

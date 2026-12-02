@@ -150,6 +150,56 @@ local function should_show_claude_ideas()
   return claude_ideas_status() ~= nil
 end
 
+-- Macro recording: I start macros by mistake with q and never saw LazyVim's
+-- faint 'recording @q' (noice's showmode status in lualine_x). While one
+-- records, a solid red ' REC @q' block shows next to the mode in lualine_a,
+-- and that noice component is dropped so it doesn't show twice. The popup when
+-- it starts and stops is in config/autocmds.lua
+local function macro_recording()
+  local reg = vim.fn.reg_recording()
+  return reg ~= "" and ("󰑋 REC @" .. reg) or ""
+end
+
+-- The LazyVim component is an anonymous function, it's found by the line in
+-- LazyVim's ui.lua where it's defined, which calls noice's status.mode
+local function is_noice_mode_component(component)
+  if type(component) ~= "table" or type(component[1]) ~= "function" then
+    return false
+  end
+  local info = debug.getinfo(component[1], "S")
+  if not info.source:match("lazyvim/plugins/ui%.lua$") then
+    return false
+  end
+  local file = io.open(info.source:sub(2), "r")
+  if not file then
+    return false
+  end
+  local line_number, found = 0, false
+  for line in file:lines() do
+    line_number = line_number + 1
+    if line_number == info.linedefined then
+      found = line:find("status.mode", 1, true) ~= nil
+      break
+    end
+  end
+  file:close()
+  return found
+end
+
+-- lualine redraws on a timer, so the block would show up to a second late.
+-- On RecordingLeave reg_recording() still has the register, so the refresh
+-- waits for the next loop
+vim.api.nvim_create_autocmd({ "RecordingEnter", "RecordingLeave" }, {
+  group = vim.api.nvim_create_augroup("lualine_macro_recording", { clear = true }),
+  callback = function()
+    vim.schedule(function()
+      if package.loaded["lualine"] then
+        require("lualine").refresh({ place = { "statusline" } })
+      end
+    end)
+  end,
+})
+
 local function create_separator(condition)
   return {
     cond = condition,
@@ -217,6 +267,23 @@ return {
 
       -- Disable lualine_z section which shows the time
       opts.sections.lualine_z = {}
+
+      -- MACRO RECORDING, red block next to the mode
+      opts.sections.lualine_a = opts.sections.lualine_a or { "mode" }
+      table.insert(opts.sections.lualine_a, {
+        macro_recording,
+        cond = function()
+          return vim.fn.reg_recording() ~= ""
+        end,
+        color = function()
+          return { fg = colors["linkarzu_color10"], bg = colors["linkarzu_color11"], gui = "bold" }
+        end,
+      })
+      for i = #opts.sections.lualine_x, 1, -1 do
+        if is_noice_mode_component(opts.sections.lualine_x[i]) then
+          table.remove(opts.sections.lualine_x, i)
+        end
+      end
 
       -- Configure lualine_b with branch and color condition
       opts.sections.lualine_b = {

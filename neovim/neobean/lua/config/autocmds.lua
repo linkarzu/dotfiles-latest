@@ -639,3 +639,32 @@ for name, kind in vim.fs.dir(shada_dir) do
     end
   end
 end
+
+-- I start macros by mistake with q and never see the faint 'recording @q' in
+-- lualine. A popup when recording starts and when it stops, sent straight to
+-- the snacks notifier so it's a real popup and not noice's small mini line.
+-- The red REC block in lualine (plugins/lualine.lua) stays while it records
+local function macro_notify(msg, level)
+  if package.loaded["snacks"] and Snacks.notifier then
+    Snacks.notifier.notify(msg, level, { title = "Macro" })
+  else
+    vim.notify(msg, level, { title = "Macro" })
+  end
+end
+
+local macro_group = augroup("macro_recording_popup")
+vim.api.nvim_create_autocmd("RecordingEnter", {
+  group = macro_group,
+  callback = function()
+    local reg = vim.fn.reg_recording()
+    macro_notify("Recording macro @" .. reg .. ", press q to stop", vim.log.levels.WARN)
+  end,
+})
+
+vim.api.nvim_create_autocmd("RecordingLeave", {
+  group = macro_group,
+  callback = function()
+    local reg = vim.v.event.regname
+    macro_notify("Recorded macro @" .. reg .. ", replay it with @" .. reg, vim.log.levels.INFO)
+  end,
+})

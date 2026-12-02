@@ -2436,6 +2436,16 @@ local function idea_for(buf, sec)
   end
   idea.head_mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
   ideas[session] = idea
+  -- an earlier session of this heading whose hidden line I deleted to start
+  -- over (stopped it after starting it in the wrong folder) is forgotten, or
+  -- its "■ stopped" could still be drawn here instead of this one's status
+  for other_session, other in pairs(ideas) do
+    if other ~= idea and other.buf == buf and not other.job and head_row(other) == sec.head then
+      pcall(api.nvim_buf_del_extmark, buf, ns_head, other.head_mark)
+      clear_inflight(other)
+      ideas[other_session] = nil
+    end
+  end
   return idea
 end
 

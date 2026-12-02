@@ -4084,6 +4084,11 @@ function M.new_section(opts)
   -- with the headings folded the new one comes in closed, the cursor typing
   -- into a hidden line under it: open just the folds that hide the cursor
   pcall(vim.cmd, "normal! zv")
+  -- again: zv runs as a normal mode command, which can't leave the cursor
+  -- past the line's last char, so from the snippet (insert mode) it was
+  -- pulled back onto the space of "- @cl; ". The text I typed went before
+  -- that space and Enter, not at the end of the line, made no bullet
+  api.nvim_win_set_cursor(0, { head + 2 + #body, #body[#body] })
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end

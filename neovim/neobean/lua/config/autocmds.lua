@@ -641,15 +641,58 @@ for name, kind in vim.fs.dir(shada_dir) do
 end
 
 -- I start macros by mistake with q and never see the faint 'recording @q' in
--- lualine. A popup when recording starts and when it stops, sent straight to
--- the snacks notifier so it's a real popup and not noice's small mini line.
--- The red REC block in lualine (plugins/lualine.lua) stays while it records
-local function macro_notify(msg, level)
-  if package.loaded["snacks"] and Snacks.notifier then
-    Snacks.notifier.notify(msg, level, { title = "Macro" })
-  else
-    vim.notify(msg, level, { title = "Macro" })
+-- lualine. A popup when recording starts and when it stops, in the top right
+-- corner where I see it. The snacks notifier stacks all its popups at the
+-- bottom (top_down = false in plugins/snacks.lua) and can't place a single one
+-- elsewhere, so this is its own float that looks like a snacks notification
+-- and closes after 3 seconds. The red REC block in lualine
+-- (plugins/lualine.lua) stays while it records
+local macro_popup = { win = nil, timer = nil }
+
+local function macro_popup_close()
+  if macro_popup.timer then
+    macro_popup.timer:stop()
+    macro_popup.timer:close()
+    macro_popup.timer = nil
   end
+  if macro_popup.win and vim.api.nvim_win_is_valid(macro_popup.win) then
+    vim.api.nvim_win_close(macro_popup.win, true)
+  end
+  macro_popup.win = nil
+end
+
+local function macro_notify(msg, level)
+  macro_popup_close()
+  local kind = level == vim.log.levels.WARN and "Warn" or "Info"
+  local icon = kind == "Warn" and " " or " "
+  local line = " " .. msg .. " "
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+  vim.bo[buf].bufhidden = "wipe"
+  local width = vim.api.nvim_strwidth(line)
+  macro_popup.win = vim.api.nvim_open_win(buf, false, {
+    relative = "editor",
+    anchor = "NE",
+    row = 1,
+    col = vim.o.columns - 1,
+    width = width,
+    height = 1,
+    style = "minimal",
+    border = "rounded",
+    title = { { " " .. icon .. "Macro ", "SnacksNotifierTitle" .. kind } },
+    title_pos = "center",
+    focusable = false,
+    noautocmd = true,
+    zindex = 100,
+  })
+  vim.wo[macro_popup.win].winhighlight = "Normal:SnacksNotifier"
+    .. kind
+    .. ",NormalFloat:SnacksNotifier"
+    .. kind
+    .. ",FloatBorder:SnacksNotifierBorder"
+    .. kind
+  macro_popup.timer = vim.uv.new_timer()
+  macro_popup.timer:start(3000, 0, vim.schedule_wrap(macro_popup_close))
 end
 
 local macro_group = augroup("macro_recording_popup")

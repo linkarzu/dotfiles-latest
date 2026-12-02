@@ -1817,6 +1817,9 @@ local function finish(idea, code, stderr)
     remove_request(req)
   end
   local ok = code == 0 and not idea.result_error
+  -- <leader>ai: send the interrupted lines and the new ones right away
+  local resend = idea.stopping and idea.resend
+  idea.resend = nil
   if idea.stopping then
     idea.stopping = nil
     idea.status = "stopped"
@@ -1857,6 +1860,11 @@ local function finish(idea, code, stderr)
     vim.defer_fn(function()
       phone_start(idea)
     end, 1500)
+  end
+
+  if resend then
+    dispatch(idea)
+    return
   end
 
   -- @claude lines written while Claude worked go out now, or once I stop typing
@@ -4688,6 +4696,33 @@ function M.stop()
   end
   idea.stopping = true
   idea.job:kill(15)
+end
+
+-- <leader>ai: a run that works too long (or hangs) can't see the @claude
+-- lines I write meanwhile, they wait for it to end. This stops it like
+-- <leader>as and, once it has exited, sends the line it was working on (back
+-- to pending) together with the new ones, in the same conversation. A command
+-- it was running at that moment (a deploy) is cut off
+function M.interrupt()
+  local buf = api.nvim_get_current_buf()
+  local sec = section_at_cursor(buf)
+  local idea = sec and sec.meta and ideas[sec.meta.session]
+  if not idea or not idea.job then
+    vim.notify("No Claude working under this heading, <leader>aa sends", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  local new = #pending_blocks(idea, sec)
+  if new == 0 then
+    vim.notify("Write the @cl; line to send first", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  save_note(buf)
+  idea.stopping = true
+  idea.resend = true
+  idea.job:kill(15)
+  vim.notify(idea.title .. ": stopped, sending your " .. (new == 1 and "line" or (new .. " lines")) .. " now", vim.log.levels.INFO, {
+    title = "Claude",
+  })
 end
 
 function M.setup()

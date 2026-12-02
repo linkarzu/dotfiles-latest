@@ -2409,6 +2409,7 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
     claude_ideas.history({ pending = true })
   end, { desc = "[P]Ideas pending, every day" })
   vim.keymap.set("n", "<leader>as", claude_ideas.stop, { desc = "[P]Stop this idea" })
+  vim.keymap.set("n", "<leader>ai", claude_ideas.interrupt, { desc = "[P]Stop this idea and send new lines now" })
   vim.keymap.set("n", "<leader>aA", claude_ideas.archive_all, { desc = "[P]Archive every done idea" })
   vim.keymap.set("n", "<leader>au", claude_ideas.archive_toggle, { desc = "[P]Archive or unarchive this idea" })
   vim.keymap.set("n", "<leader>an", function()

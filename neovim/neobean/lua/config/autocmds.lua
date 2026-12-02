@@ -645,7 +645,9 @@ end
 -- corner where I see it. The snacks notifier stacks all its popups at the
 -- bottom (top_down = false in plugins/snacks.lua) and can't place a single one
 -- elsewhere, so this is its own float that looks like a snacks notification
--- and closes after 3 seconds. The red REC block in lualine
+-- and closes after 3 seconds. Its colors are the Diagnostic groups the
+-- SnacksNotifier ones link to: those only exist after snacks shows its first
+-- notification, before that the border was white. The red REC block in lualine
 -- (plugins/lualine.lua) stays while it records
 local macro_popup = { win = nil, timer = nil }
 
@@ -679,18 +681,13 @@ local function macro_notify(msg, level)
     height = 1,
     style = "minimal",
     border = "rounded",
-    title = { { " " .. icon .. "Macro ", "SnacksNotifierTitle" .. kind } },
+    title = { { " " .. icon .. "Macro ", "Diagnostic" .. kind } },
     title_pos = "center",
     focusable = false,
     noautocmd = true,
     zindex = 100,
   })
-  vim.wo[macro_popup.win].winhighlight = "Normal:SnacksNotifier"
-    .. kind
-    .. ",NormalFloat:SnacksNotifier"
-    .. kind
-    .. ",FloatBorder:SnacksNotifierBorder"
-    .. kind
+  vim.wo[macro_popup.win].winhighlight = "NormalFloat:Normal,FloatBorder:Diagnostic" .. kind
   macro_popup.timer = vim.uv.new_timer()
   macro_popup.timer:start(3000, 0, vim.schedule_wrap(macro_popup_close))
 end

@@ -83,6 +83,11 @@ local box_win
 -- boxes waiting to open by themselves, oldest first: { req = } or { idea = }
 local queue = {}
 local show_next
+-- leaving insert mode in a note holds those boxes for QUIET_MS (typing again
+-- restarts it), so a box doesn't land while I'm still writing a prompt
+local QUIET_MS = 10000
+local quiet_until = 0
+local quiet_timer
 -- reply_to(idea, text): r in an answer box, defined after dispatch
 local reply_to
 
@@ -1057,6 +1062,9 @@ end
 -- or input focused, so it never lands in the middle of typing
 local function can_show()
   if box_win and api.nvim_win_is_valid(box_win) then
+    return false
+  end
+  if vim.uv.hrtime() / 1e6 < quiet_until then
     return false
   end
   local mode = api.nvim_get_mode()
@@ -4744,6 +4752,26 @@ function M.setup()
       if #queue > 0 then
         vim.schedule(show_next)
       end
+    end,
+  })
+  -- only typing in a real window counts: answering in a box or picker
+  -- (floating) leaves insert too, and the next box shouldn't wait for that
+  api.nvim_create_autocmd("InsertLeave", {
+    group = group,
+    callback = function()
+      if api.nvim_win_get_config(0).relative ~= "" or vim.bo.buftype ~= "" then
+        return
+      end
+      quiet_until = vim.uv.hrtime() / 1e6 + QUIET_MS
+      quiet_timer = quiet_timer or vim.uv.new_timer()
+      quiet_timer:stop()
+      quiet_timer:start(QUIET_MS, 0, vim.schedule_wrap(function()
+        -- the loop clock can run a hair behind hrtime: the wait is over now
+        quiet_until = 0
+        if #queue > 0 then
+          show_next()
+        end
+      end))
     end,
   })
   api.nvim_create_autocmd("FocusLost", {

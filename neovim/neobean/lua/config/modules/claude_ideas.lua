@@ -3905,29 +3905,21 @@ function M.statusline()
   if req then
     return { text = "● question · " .. shorten(req.idea.title, 30), kind = "question" }
   end
-  local working = {}
+  -- just how many run, even one: which idea, its timer and what it's doing
+  -- are on its heading in the note already. blocked: ideas whose next file
+  -- change waits for another idea of their repo
+  local working, blocked = 0, 0
   for _, idea in pairs(ideas) do
     if idea.job then
-      table.insert(working, idea)
+      working = working + 1
+      if idea.lock_wait then
+        blocked = blocked + 1
+      end
     end
   end
-  -- ideas whose next file change waits for another idea of their repo
-  local blocked = 0
-  for _, idea in pairs(ideas) do
-    if idea.job and idea.lock_wait then
-      blocked = blocked + 1
-    end
-  end
-  local waiting = blocked > 0 and string.format(" · %d waiting to write", blocked) or ""
-  if #working == 1 then
-    local idea = working[1]
-    local text = string.format("◐ %s %s", shorten(idea.title, 30), elapsed(os.time() - idea.started))
-    if idea.activity then
-      text = text .. " · " .. shorten(idea.activity, 30)
-    end
-    return { text = text .. waiting, kind = "working" }
-  elseif #working > 1 then
-    return { text = string.format("◐ %d working", #working) .. waiting, kind = "working" }
+  if working > 0 then
+    local waiting = blocked > 0 and string.format(" · %d waiting to write", blocked) or ""
+    return { text = string.format("◐ %d working", working) .. waiting, kind = "working" }
   end
   local newest
   for _, idea in pairs(ideas) do

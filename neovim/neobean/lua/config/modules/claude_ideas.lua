@@ -83,11 +83,18 @@ local box_win
 -- boxes waiting to open by themselves, oldest first: { req = } or { idea = }
 local queue = {}
 local show_next
--- leaving insert mode in a note holds those boxes for QUIET_MS (typing again
--- restarts it), so a box doesn't land while I'm still writing a prompt
+-- leaving insert or visual mode in a note, a flash jump, or closing a box
+-- holds those boxes for QUIET_MS (doing it again restarts it), so a box
+-- doesn't land while I'm still writing a prompt or thinking what's next
 local QUIET_MS = 10000
 local quiet_until = 0
 local quiet_timer
+-- the idea whose box closing started the wait: its next box (a follow-up
+-- question) doesn't wait, other ideas' boxes do
+local quiet_idea
+-- the idea of the box on screen or the last one (every box is about one)
+local box_idea
+local flash_jumping = false
 -- reply_to(idea, text): r in an answer box, defined after dispatch
 local reply_to
 
@@ -954,6 +961,7 @@ end
 -- auto = it opened by itself, its first box ignores keys for half a second
 local function open_request(req, auto)
   local idea = req.idea
+  box_idea = idea
   local on_goto = function()
     goto_idea(idea)
   end
@@ -1041,6 +1049,7 @@ function M.answer()
 end
 
 local function show_result(idea, auto)
+  box_idea = idea
   local last = idea.last
   show_text({
     title = string.format(
@@ -1072,22 +1081,51 @@ local function show_result(idea, auto)
   })
 end
 
+local function start_quiet(idea)
+  quiet_until = vim.uv.hrtime() / 1e6 + QUIET_MS
+  quiet_idea = idea
+  quiet_timer = quiet_timer or vim.uv.new_timer()
+  quiet_timer:stop()
+  quiet_timer:start(QUIET_MS, 0, vim.schedule_wrap(function()
+    -- the loop clock can run a hair behind hrtime: the wait is over now
+    quiet_until, quiet_idea = 0, nil
+    if #queue > 0 then
+      show_next()
+    end
+  end))
+end
+
 -- A box opens by itself only in plain normal mode with no other box, picker
--- or input focused, so it never lands in the middle of typing
-local function can_show()
-  if box_win and api.nvim_win_is_valid(box_win) then
-    return false
+-- or input focused, so it never lands in the middle of typing, and not
+-- during the quiet wait. Returns the queue index of the first one that can
+local function next_showable()
+  if #queue == 0 or flash_jumping then
+    return nil
   end
-  if vim.uv.hrtime() / 1e6 < quiet_until then
-    return false
+  if box_win and api.nvim_win_is_valid(box_win) then
+    return nil
   end
   local mode = api.nvim_get_mode()
-  return mode.mode == "n" and not mode.blocking and api.nvim_win_get_config(0).relative == ""
+  if mode.mode ~= "n" or mode.blocking or api.nvim_win_get_config(0).relative ~= "" then
+    return nil
+  end
+  if vim.uv.hrtime() / 1e6 >= quiet_until then
+    return 1
+  end
+  for i, item in ipairs(queue) do
+    if quiet_idea and (item.idea or item.req.idea) == quiet_idea then
+      return i
+    end
+  end
 end
 
 show_next = function()
-  while #queue > 0 and can_show() do
-    local item = table.remove(queue, 1)
+  while true do
+    local i = next_showable()
+    if not i then
+      return
+    end
+    local item = table.remove(queue, i)
     if item.req then
       -- skip one already answered with <leader>aq or ended with its run
       if vim.tbl_contains(requests, item.req) then
@@ -4805,30 +4843,40 @@ function M.setup()
   -- box, picker or input closes (scheduled, WinClosed runs before the close)
   api.nvim_create_autocmd({ "ModeChanged", "WinClosed", "FocusGained" }, {
     group = group,
-    callback = function()
+    callback = function(ev)
+      -- a box closing starts the wait before the next one
+      if ev.event == "WinClosed" and box_win and tonumber(ev.match) == box_win then
+        -- kept after: a reply box opened from it closes later as the same idea
+        start_quiet(box_idea)
+      end
       if #queue > 0 then
         vim.schedule(show_next)
       end
     end,
   })
-  -- only typing in a real window counts: answering in a box or picker
-  -- (floating) leaves insert too, and the next box shouldn't wait for that
-  api.nvim_create_autocmd("InsertLeave", {
+  -- only typing or selecting in a real window counts: answering in a box or
+  -- picker (floating) leaves insert too, and the next box shouldn't wait for that
+  local function quiet_here()
+    if api.nvim_win_get_config(0).relative == "" and vim.bo.buftype == "" then
+      start_quiet(nil)
+    end
+  end
+  api.nvim_create_autocmd("InsertLeave", { group = group, callback = quiet_here })
+  api.nvim_create_autocmd("ModeChanged", { group = group, pattern = "[vV\x16]*:*", callback = quiet_here })
+  -- auto-save.lua wraps flash.jump to fire these
+  api.nvim_create_autocmd("User", {
     group = group,
+    pattern = "FlashJumpStart",
     callback = function()
-      if api.nvim_win_get_config(0).relative ~= "" or vim.bo.buftype ~= "" then
-        return
-      end
-      quiet_until = vim.uv.hrtime() / 1e6 + QUIET_MS
-      quiet_timer = quiet_timer or vim.uv.new_timer()
-      quiet_timer:stop()
-      quiet_timer:start(QUIET_MS, 0, vim.schedule_wrap(function()
-        -- the loop clock can run a hair behind hrtime: the wait is over now
-        quiet_until = 0
-        if #queue > 0 then
-          show_next()
-        end
-      end))
+      flash_jumping = true
+    end,
+  })
+  api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "FlashJumpEnd",
+    callback = function()
+      flash_jumping = false
+      start_quiet(nil)
     end,
   })
   api.nvim_create_autocmd("FocusLost", {

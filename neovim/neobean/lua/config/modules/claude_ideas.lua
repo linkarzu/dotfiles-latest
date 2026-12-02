@@ -895,18 +895,29 @@ local function describe_permission(params)
 end
 
 -- What the idea's run changed so far, as diff lines for the pane over its
--- questions: the note against the snapshot taken when the run started (what
--- <leader>ad shows, my own typing since then included), then each Edit,
+-- questions: its own section against that section in the snapshot taken
+-- when the run started (other sections that changed meanwhile, another run's
+-- report or my typing there, left out; <leader>ad shows the whole note), with
+-- @@ line numbers of the whole note, then each Edit,
 -- MultiEdit and Write to other files from the run's tool calls (on_event), so
 -- a commit in between doesn't hide them. Edits made with Bash (sed, scripts)
 -- don't show. nil when nothing changed
 local function run_changes(idea)
   local out = {}
-  local function add(header, before, after)
+  -- shift: rows above the diffed text in the old and new file, added to the
+  -- hunk headers so they show the file's line numbers
+  local function add(header, before, after, shift)
     local d = vim.diff(before, after, { result_type = "unified", ctxlen = 3 })
     if d ~= "" then
       vim.list_extend(out, { "--- " .. header, "+++ " .. header })
-      vim.list_extend(out, vim.split(vim.trim(d), "\n", { plain = true }))
+      for _, l in ipairs(vim.split(vim.trim(d), "\n", { plain = true })) do
+        if shift then
+          l = l:gsub("^@@ %-(%d+)(,?%d*) %+(%d+)(,?%d*) @@", function(a, b, c, e)
+            return string.format("@@ -%d%s +%d%s @@", a + shift[1], b, c + shift[2], e)
+          end)
+        end
+        table.insert(out, l)
+      end
       table.insert(out, "")
     end
   end
@@ -914,11 +925,14 @@ local function run_changes(idea)
     s = s or ""
     return s:sub(-1) == "\n" and s or s .. "\n"
   end
-  if idea.snapshot and api.nvim_buf_is_valid(idea.buf) then
+  local snap = idea.snapshot
+  local sec = snap and snap.first and idea_section(idea)
+  if sec then
     add(
       vim.fn.fnamemodify(idea.note, ":~"),
-      text(table.concat(idea.snapshot.lines, "\n")),
-      text(table.concat(lines_of(idea.buf, 0, -1), "\n"))
+      text(table.concat(vim.list_slice(snap.lines, snap.first + 1, snap.last + 1), "\n")),
+      text(table.concat(lines_of(idea.buf, sec.head, sec.last + 1), "\n")),
+      { snap.first, sec.head }
     )
   end
   for _, e in ipairs(idea.edits or {}) do
@@ -2074,7 +2088,15 @@ dispatch = function(idea, quiet)
   end
 
   -- the note as it was before this run, for <leader>ad
-  idea.snapshot = { lines = lines_of(idea.buf, 0, -1), at = os.time() }
+  -- its own section's rows too (0-based, inclusive), so the pane over its
+  -- questions diffs only that section and not the rest of the note
+  local snap_sec = idea_section(idea)
+  idea.snapshot = {
+    lines = lines_of(idea.buf, 0, -1),
+    at = os.time(),
+    first = snap_sec and snap_sec.head,
+    last = snap_sec and snap_sec.last,
+  }
   idea.edits = {} -- this run's file edits, for the pane over its questions
 
   local listed, with_images = {}, false

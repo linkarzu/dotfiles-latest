@@ -22,6 +22,16 @@ return {
   -- This didn't work, added vim.g.bullets_enable_in_empty_buffers = 0 to
   -- ~/github/dotfiles-latest/neovim/neobean/init.lua
   -- ft = { "markdown", "text", "gitcommit", "scratch" },
+  init = function()
+    -- Shift+Enter adds the next bullet too, like Enter. Kitty sends it as its
+    -- own key (<S-CR>) and nothing mapped it, so it was a plain newline with no
+    -- bullet, easy to hit by habit from apps where Shift+Enter is a newline.
+    -- Has to be set in init: bullets.vim reads this list when it loads, a
+    -- value set in config comes too late
+    vim.g.bullets_custom_mappings = {
+      { "imap", "<S-CR>", "<Plug>(bullets-newline)" },
+    }
+  end,
   config = function()
     -- Disable deleting the last empty bullet when pressing <cr> or 'o'
     -- default = 1

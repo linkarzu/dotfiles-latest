@@ -85,9 +85,9 @@ return {
       },
     },
     code = {
-      -- if I'm not using yabai, I cannot make the color of the codeblocks
-      -- transparent, so just disabling all rendering 😢
-      style = "none",
+      -- Solid background from RenderMarkdownCode (linkarzu_color07, set in
+      -- the colorscheme file) plus the language icon and name on the ``` line
+      style = "full",
     },
   },
 }

@@ -88,6 +88,9 @@ return {
       -- Solid background from RenderMarkdownCode (linkarzu_color07, set in
       -- the colorscheme file) plus the language icon and name on the ``` line
       style = "full",
+      -- Leave inline code alone, so it keeps the fg only color from
+      -- @markup.raw.markdown_inline instead of the RenderMarkdownCodeInline bg
+      inline = false,
     },
   },
 }

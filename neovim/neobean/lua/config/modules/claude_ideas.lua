@@ -908,8 +908,9 @@ end
 -- @@ line numbers of the whole note, then each Edit,
 -- MultiEdit and Write to other files from the run's tool calls (on_event), so
 -- a commit in between doesn't hide them. Edits made with Bash (sed, scripts)
--- don't show. nil when nothing changed
-local function run_changes(idea)
+-- don't show. nil when nothing changed. max_write: at most that many lines
+-- of a file Written whole (the saved diffs for <leader>ag)
+local function run_changes(idea, max_write)
   local out = {}
   -- shift: rows above the diffed text in the old and new file, added to the
   -- hunk headers so they show the file's line numbers
@@ -946,7 +947,15 @@ local function run_changes(idea)
     local input = e.input or {}
     local path = vim.fn.fnamemodify(input.file_path or "?", ":~")
     if e.name == "Write" then
-      add(path .. " (written whole)", "", text(input.content))
+      local content = input.content or ""
+      if max_write then
+        local all = vim.split((content:gsub("\n$", "")), "\n", { plain = true })
+        if #all > max_write then
+          content = table.concat(vim.list_slice(all, 1, max_write), "\n")
+            .. string.format("\n… %d more lines not saved", #all - max_write)
+        end
+      end
+      add(path .. " (written whole)", "", text(content))
     elseif e.name == "MultiEdit" then
       for _, m in ipairs(input.edits or {}) do
         add(path, text(m.old_string), text(m.new_string))
@@ -956,6 +965,51 @@ local function run_changes(idea)
     end
   end
   return #out > 0 and out or nil
+end
+
+-- Each run's run_changes, saved when it ends so <leader>ag shows it later,
+-- after a restart too: one file per run, named by when it started, in a
+-- folder per session (it stays when the heading is renamed or archived).
+-- Files older than saved.keep_days go at startup (saved.prune_run_diffs)
+-- (one table: the file is at Lua's 200 locals limit)
+local saved = {
+  dir = vim.fn.stdpath("state") .. "/claude-ideas-diffs",
+  keep_days = 90,
+  max_write = 300,
+  name_format = "%Y-%m-%d_%H-%M-%S",
+}
+
+function saved.save_run_diff(idea)
+  local snap = idea.snapshot
+  if not (snap and idea.session) then
+    return
+  end
+  local ok, out = pcall(run_changes, idea, saved.max_write)
+  if not (ok and out) then
+    return
+  end
+  local dir = saved.dir .. "/" .. idea.session
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile(out, string.format("%s/%s.diff", dir, os.date(saved.name_format, snap.at)))
+end
+
+function saved.prune_run_diffs()
+  if not vim.uv.fs_stat(saved.dir) then
+    return
+  end
+  local cutoff = os.time() - saved.keep_days * 86400
+  for session, kind in vim.fs.dir(saved.dir) do
+    if kind == "directory" then
+      local dir = saved.dir .. "/" .. session
+      for name in vim.fs.dir(dir) do
+        local stat = vim.uv.fs_stat(dir .. "/" .. name)
+        if stat and stat.mtime.sec < cutoff then
+          os.remove(dir .. "/" .. name)
+        end
+      end
+      pcall(vim.uv.fs_rmdir, dir) -- only goes when it's empty
+    end
+  end
 end
 
 -- auto = it opened by itself, its first box ignores keys for half a second
@@ -1846,6 +1900,8 @@ end
 
 local function finish(idea, code, stderr)
   idea.job = nil
+  -- before log_prompts moves my @claude lines, so that move isn't in it
+  saved.save_run_diff(idea)
   idea.finished = os.time()
   idea.activity = nil
   -- another idea of the repo waiting to write goes on now
@@ -4091,6 +4147,187 @@ function M.changes()
   )
 end
 
+-- ─── saved diffs of each run ───────────────────────────────────────────────
+
+-- The runs of an idea with a diff, newest first: the one working right now
+-- (live, its run_changes so far) and the saved ones (saved.save_run_diff)
+function saved.idea_runs(idea)
+  local runs = {}
+  if idea.job and idea.snapshot then
+    table.insert(runs, { at = idea.snapshot.at, live = true })
+  end
+  local dir = saved.dir .. "/" .. idea.session
+  if vim.uv.fs_stat(dir) then
+    local files = {}
+    for name in vim.fs.dir(dir) do
+      local y, mo, d, h, mi, se = name:match("^(%d+)%-(%d+)%-(%d+)_(%d+)%-(%d+)%-(%d+)%.diff$")
+      if y then
+        local at = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = se })
+        -- the live run is saved under the same name when it ends
+        if not (runs[1] and runs[1].at == at) then
+          table.insert(files, { at = at, file = dir .. "/" .. name })
+        end
+      end
+    end
+    table.sort(files, function(a, b)
+      return a.at > b.at
+    end)
+    vim.list_extend(runs, files)
+  end
+  return runs
+end
+
+function saved.run_lines(idea, run)
+  if run.live then
+    return run_changes(idea) or { "Nothing changed yet" }
+  end
+  return vim.fn.readfile(run.file)
+end
+
+function saved.run_label(idea, run)
+  return os.date("%m-%d %H:%M", run.at) .. (run.live and " (working)" or "")
+end
+
+-- A float with one run's diff, like the pane over a question: [ older run,
+-- ] newer one, p picks one from the list (<leader>aG), q closes
+function saved.show_run(idea, runs, i)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  local width = math.min(110, vim.o.columns - 8)
+  local height = math.max(3, vim.o.lines - 8)
+  local win = api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = " " .. idea.title .. " ",
+    title_pos = "left",
+    footer = " [ older · ] newer · p pick · q close ",
+    footer_pos = "right",
+  })
+  vim.wo[win].wrap = true
+  local function draw()
+    local run = runs[i]
+    local lines = saved.run_lines(idea, run)
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    vim.bo[buf].filetype = "diff"
+    api.nvim_win_set_config(win, {
+      title = string.format(" What %s's run of %s changed (%d/%d) ", idea.title, saved.run_label(idea, run), i, #runs),
+      title_pos = "left",
+      height = math.max(3, math.min(#lines, vim.o.lines - 8)),
+    })
+    api.nvim_win_set_cursor(win, { 1, 0 })
+  end
+  local function close()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  local function step(by)
+    local to = i + by
+    if to < 1 or to > #runs then
+      vim.notify(by > 0 and "No older run" or "No newer run", vim.log.levels.INFO, { title = "Claude" })
+      return
+    end
+    i = to
+    draw()
+  end
+  for lhs, fn in pairs({
+    q = close,
+    ["<Esc>"] = close,
+    ["["] = function()
+      step(1)
+    end,
+    ["]"] = function()
+      step(-1)
+    end,
+    p = function()
+      close()
+      M.run_diffs()
+    end,
+  }) do
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+  end
+  draw()
+end
+
+function saved.idea_with_runs()
+  local idea = idea_at_cursor()
+  if not idea then
+    vim.notify("Put the cursor in a Claude idea", vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  local runs = saved.idea_runs(idea)
+  if #runs == 0 then
+    vim.notify(
+      idea.title .. " has no saved diffs: they're saved when a run that changed something ends",
+      vim.log.levels.INFO,
+      { title = "Claude" }
+    )
+    return
+  end
+  return idea, runs
+end
+
+-- <leader>ag: what the last run of the idea under the cursor changed, its
+-- section and files Claude edited (or the run working now, so far)
+function M.run_diff()
+  local idea, runs = saved.idea_with_runs()
+  if idea then
+    saved.show_run(idea, runs, 1)
+  end
+end
+
+-- <leader>aG: every saved run of the idea under the cursor, the diff in the
+-- preview, Enter opens it in the float
+function M.run_diffs()
+  local idea, runs = saved.idea_with_runs()
+  if not idea then
+    return
+  end
+  local items = {}
+  for i, run in ipairs(runs) do
+    local lines = saved.run_lines(idea, run)
+    local files = {}
+    for _, l in ipairs(lines) do
+      local f = l:match("^%-%-%- (.+)$")
+      if f and not vim.tbl_contains(files, f) then
+        table.insert(files, f)
+      end
+    end
+    table.insert(items, {
+      idx = i,
+      label = saved.run_label(idea, run),
+      files = table.concat(files, ", "),
+      text = saved.run_label(idea, run) .. " " .. table.concat(files, " "),
+      preview = { text = table.concat(lines, "\n"), ft = "diff" },
+    })
+  end
+  Snacks.picker({
+    title = "Runs of " .. idea.title,
+    items = items,
+    preview = "preview",
+    format = function(item)
+      return {
+        { item.label, "Title" },
+        { "  " .. item.files, "Comment" },
+      }
+    end,
+    matcher = { sort_empty = false, frecency = false },
+    confirm = function(picker, item)
+      picker:close()
+      if item then
+        saved.show_run(idea, runs, item.idx)
+      end
+    end,
+  })
+end
+
 -- ;newcl: a new idea at the end of the note (today's daily note when typed
 -- in another day's), the cursor after its "- @cl; "
 -- to write the request (text, images, anything); <leader>aa then asks for
@@ -4765,6 +5002,7 @@ end
 
 function M.setup()
   register_snippets()
+  vim.defer_fn(saved.prune_run_diffs, 3000)
   for name, link in pairs({
     ClaudeIdeasWorking = "DiagnosticInfo",
     ClaudeIdeasQuestion = "DiagnosticError",

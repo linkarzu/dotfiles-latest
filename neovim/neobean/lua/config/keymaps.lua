@@ -2403,6 +2403,8 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>al", claude_ideas.conversation, { desc = "[P]Conversation sidebar" })
   vim.keymap.set("n", "<leader>af", claude_ideas.float, { desc = "[P]This idea in a float" })
   vim.keymap.set("n", "<leader>ad", claude_ideas.changes, { desc = "[P]Changes since the last run" })
+  vim.keymap.set("n", "<leader>ag", claude_ideas.run_diff, { desc = "[P]Diff of this idea's last run" })
+  vim.keymap.set("n", "<leader>aG", claude_ideas.run_diffs, { desc = "[P]Diffs of this idea's runs, pick one" })
   vim.keymap.set("n", "<leader>at", claude_ideas.pending, { desc = "[P]Prompts not sent yet" })
   vim.keymap.set("n", "<leader>ah", claude_ideas.history, { desc = "[P]Ideas, latest first" })
   vim.keymap.set("n", "<leader>ap", function()

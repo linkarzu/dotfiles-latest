@@ -2007,6 +2007,11 @@ local function mcp_config(idea)
         command = "python3",
         args = { bridge },
         env = { CLAUDE_IDEAS_SOCK = server_path, CLAUDE_IDEAS_IDEA = idea.session },
+        -- ask_user waits for my answer and sends nothing meanwhile: Claude
+        -- Code gives up on a silent tool after 30 min, so a question I answer
+        -- later the same day still gets through. Past that the run ends
+        -- "Result: Pending" and shows in <leader>ap
+        timeout = 4 * 3600 * 1000,
       },
     },
   })
@@ -5131,6 +5136,22 @@ function M.setup()
           idea.job:kill(15)
           -- finish won't run anymore to free its repo
           release_lock(idea)
+          -- nor log its prompts: they go to the log as pending, so the idea
+          -- shows ◷ pending in <leader>ap and the next run (same
+          -- conversation) picks it up, its diff is saved for <leader>ag
+          if idea.buf and api.nvim_buf_is_valid(idea.buf) then
+            pcall(function()
+              local waiting = #idea_requests(idea) > 0
+              idea.finished = os.time()
+              saved.save_run_diff(idea)
+              log_prompts(
+                idea,
+                waiting and "Pending: Neovim quit while a question waited for my answer"
+                  or "Pending: Neovim quit while it was working"
+              )
+              save_note(idea.buf)
+            end)
+          end
         end
       end
       local stops = {}

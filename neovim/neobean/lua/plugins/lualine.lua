@@ -269,16 +269,22 @@ return {
       opts.sections.lualine_z = {}
 
       -- MACRO RECORDING, red block next to the mode
-      opts.sections.lualine_a = opts.sections.lualine_a or { "mode" }
-      table.insert(opts.sections.lualine_a, {
-        macro_recording,
-        cond = function()
-          return vim.fn.reg_recording() ~= ""
-        end,
-        color = function()
-          return { fg = colors["linkarzu_color10"], bg = colors["linkarzu_color11"], gui = "bold" }
-        end,
-      })
+      -- Both get their own  arrow: with a hidden colored component after
+      -- the mode, lualine drops the section's  arrow (draw_section strips
+      -- it again) and NORMAL ended in a straight edge
+      opts.sections.lualine_a = {
+        { "mode", separator = { right = "" } },
+        {
+          macro_recording,
+          cond = function()
+            return vim.fn.reg_recording() ~= ""
+          end,
+          color = function()
+            return { fg = colors["linkarzu_color10"], bg = colors["linkarzu_color11"], gui = "bold" }
+          end,
+          separator = { right = "" },
+        },
+      }
       for i = #opts.sections.lualine_x, 1, -1 do
         if is_noice_mode_component(opts.sections.lualine_x[i]) then
           table.remove(opts.sections.lualine_x, i)

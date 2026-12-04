@@ -9,7 +9,9 @@
 # apps_transparent="(Spotify|kitty|Neovide|Google Chrome|Code|WezTerm|Ghostty)"
 apps_transparent="(Neovide|Code)"
 
-display_resolution=$(system_profiler SPDisplaysDataType | grep Resolution)
+# Full output kept so yabairc can also match display names (P9PRO-L/R)
+display_info=$(system_profiler SPDisplaysDataType)
+display_resolution=$(echo "$display_info" | grep Resolution)
 if [[ $(echo "$display_resolution" | grep -c "Resolution") -ge 2 ]]; then
   apps_stream="(Microsoft Edge|Jitsi Meet|Discord)"
   # This keeps apps always below, seems to be working fine when I switch to other

@@ -340,6 +340,9 @@ display_count="$(echo "$displays_json" | jq 'length')"
 non_stream_space="desk1"
 projector_preview_space="desk3"
 socialstream_preview_space="desk5"
+# Only set with the anyking P9 Pro side displays (3 displays below)
+obs_space=""
+socialstream_space=""
 # Single display → desk1
 if [ "$display_count" -eq 1 ]; then
   non_stream_space="desk1"
@@ -417,21 +420,40 @@ elif [ "$display_count" -eq 3 ]; then
   # # If wanna move chat to main screen, comment above and uncomnmnent below
   socialstream_preview_space="5"
 
-  # Label the spaces, if you don't this does NOT work
-  yabai -m space "$left_space_index" --label "$non_stream_space"
-  yabai -m space "$right_space_index" --label "$bkp_terminal_space"
-  if [[ -n "$left_second_space_index" ]]; then
-    yabai -m space "$left_second_space_index" --label "$socialstream_preview_space" --layout bsp
-  fi
-  # after labeling them we can reference them
-  yabai -m config --space "$left_space_index" top_padding 42
-  yabai -m config --space "$left_space_index" right_padding 2
-  yabai -m config --space "$right_space_index" top_padding 9
-  yabai -m config --space "$right_space_index" right_padding 2
-  if [[ -n "$right_second_space_index" ]]; then
-    yabai -m space "$right_second_space_index" --label "$projector_preview_space"
-    yabai -m config --space "$right_second_space_index" top_padding 9
-    yabai -m config --space "$right_second_space_index" right_padding 2
+  if [[ "$display_info" == *"P9PRO-L:"* && "$display_info" == *"P9PRO-R:"* ]]; then
+    # anyking P9 Pro: OBS and its projector on the right screen, every
+    # socialstream window on the left one, the rest on the mac's own desks
+    # like with a single display
+    non_stream_space="desk1"
+    bkp_terminal_space="desk2"
+    obs_space="desk${right_space_index}"
+    socialstream_space="desk${left_space_index}"
+    projector_preview_space="$obs_space"
+    yabai -m space "$left_space_index" --label "$socialstream_space" --layout bsp
+    yabai -m space "$right_space_index" --label "$obs_space"
+    # socialstream's main window shows on the right otherwise, same as desk5
+    yabai -m space "$socialstream_space" --mirror y-axis
+    yabai -m config --space "$left_space_index" top_padding 9
+    yabai -m config --space "$left_space_index" right_padding 2
+    yabai -m config --space "$right_space_index" top_padding 9
+    yabai -m config --space "$right_space_index" right_padding 2
+  else
+    # Label the spaces, if you don't this does NOT work
+    yabai -m space "$left_space_index" --label "$non_stream_space"
+    yabai -m space "$right_space_index" --label "$bkp_terminal_space"
+    if [[ -n "$left_second_space_index" ]]; then
+      yabai -m space "$left_second_space_index" --label "$socialstream_preview_space" --layout bsp
+    fi
+    # after labeling them we can reference them
+    yabai -m config --space "$left_space_index" top_padding 42
+    yabai -m config --space "$left_space_index" right_padding 2
+    yabai -m config --space "$right_space_index" top_padding 9
+    yabai -m config --space "$right_space_index" right_padding 2
+    if [[ -n "$right_second_space_index" ]]; then
+      yabai -m space "$right_second_space_index" --label "$projector_preview_space"
+      yabai -m config --space "$right_second_space_index" top_padding 9
+      yabai -m config --space "$right_second_space_index" right_padding 2
+    fi
   fi
 fi
 log_startup_phase "spaces-configured"
@@ -484,6 +506,13 @@ yabai -m rule --add app="^Notes$" space="$non_stream_space"
 yabai -m rule --add app="^Telegram$" space="$non_stream_space"
 
 yabai -m rule --add app="^Ghostty$" space="$bkp_terminal_space"
+
+# anyking P9 Pro: added last so they win over the socialstream title rule and
+# the OBS rules above
+if [[ -n "$obs_space" ]]; then
+  yabai -m rule --add app="^OBS Studio$" space="$obs_space"
+  yabai -m rule --add app="^socialstream$" space="$socialstream_space"
+fi
 
 # # exact title match
 # # NOTE: To get all the titles for apps

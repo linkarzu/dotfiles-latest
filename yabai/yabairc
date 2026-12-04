@@ -421,10 +421,39 @@ elif [ "$display_count" -eq 3 ]; then
   socialstream_preview_space="5"
 
   if [[ "$display_info" == *"P9PRO-L:"* && "$display_info" == *"P9PRO-R:"* ]]; then
-    # anyking P9 Pro: OBS and its projector on the right screen, every
-    # socialstream window on the left one, the rest on the mac's own desks
-    # like with a single display
+    # anyking P9 Pro: OBS and its projector on the right screen's first desk,
+    # mail, chat and browsers on its second one (I don't share that screen in
+    # OBS), every socialstream window on the left screen, Ghostty on desk2
+    if [[ -z "$right_second_space_index" ]]; then
+      # The second desk on the right screen is missing, create it and read the
+      # space indexes again, a new space shifts the ones after it
+      right_display_index="$(
+        echo "$displays_json" |
+          jq --argjson main_display_id "$main_display_id" '
+            map(select(.id != $main_display_id))
+            | sort_by(.frame.x)
+            | .[1].index
+          '
+      )"
+      yabai -m space --create "$right_display_index"
+      displays_json="$(timeout 5 yabai -m query --displays)"
+      side_displays="$(
+        echo "$displays_json" |
+          jq --argjson main_display_id "$main_display_id" '
+            map(select(.id != $main_display_id)) | sort_by(.frame.x)
+          '
+      )"
+      left_space_index="$(echo "$side_displays" | jq '.[0].spaces[0]')"
+      right_space_index="$(echo "$side_displays" | jq '.[1].spaces[0]')"
+      right_second_space_index="$(echo "$side_displays" | jq '.[1].spaces[1] // empty')"
+    fi
     non_stream_space="desk1"
+    if [[ -n "$right_second_space_index" ]]; then
+      non_stream_space="desk${right_second_space_index}"
+      yabai -m space "$right_second_space_index" --label "$non_stream_space"
+      yabai -m config --space "$right_second_space_index" top_padding 42
+      yabai -m config --space "$right_second_space_index" right_padding 2
+    fi
     bkp_terminal_space="desk2"
     obs_space="desk${right_space_index}"
     socialstream_space="desk${left_space_index}"

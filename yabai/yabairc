@@ -353,20 +353,26 @@ elif [ "$display_count" -eq 2 ]; then
       jq 'min_by(.spaces | length) | .spaces'
   )"
   first_space_index="$(echo "$secondary_display_spaces" | jq '.[0]')"
-  second_space_index="$(echo "$secondary_display_spaces" | jq '.[1]')"
+  # Empty when the display has a single space, jq would print null and
+  # `yabai -m space null` fails, which stops this whole file (set -e)
+  second_space_index="$(echo "$secondary_display_spaces" | jq '.[1] // empty')"
   # Build label deskN
   non_stream_space="desk${first_space_index}"
   projector_preview_space="desk${first_space_index}"
-  bkp_terminal_space="desk${second_space_index}"
+  bkp_terminal_space="$non_stream_space"
   socialstream_preview_space="desk5"
   # Label the spaces, if you don't this does NOT work
   yabai -m space "$first_space_index" --label "$non_stream_space"
-  yabai -m space "$second_space_index" --label "$bkp_terminal_space"
   #after labeling them we can reference them
   yabai -m config --space "$first_space_index" top_padding 9
   yabai -m config --space "$first_space_index" right_padding 2
-  yabai -m config --space "$second_space_index" top_padding 9
-  yabai -m config --space "$second_space_index" right_padding 2
+  # With a single space on that display, Ghostty shares the first one
+  if [[ -n "$second_space_index" ]]; then
+    bkp_terminal_space="desk${second_space_index}"
+    yabai -m space "$second_space_index" --label "$bkp_terminal_space"
+    yabai -m config --space "$second_space_index" top_padding 9
+    yabai -m config --space "$second_space_index" right_padding 2
+  fi
 elif [ "$display_count" -eq 3 ]; then
   # With 3 displays, first find the main display (the one with the most spaces)
   main_display_id="$(
@@ -391,13 +397,21 @@ elif [ "$display_count" -eq 3 ]; then
       '
   )"
   left_space_index="$(echo "$left_display_spaces" | jq '.[0]')"
-  left_second_space_index="$(echo "$left_display_spaces" | jq '.[1]')"
+  # The second ones are empty when a display has a single space, jq would
+  # print null and `yabai -m space null` fails, which stops this whole file
+  # (set -e) before the app rules and the config-ready marker
+  left_second_space_index="$(echo "$left_display_spaces" | jq '.[1] // empty')"
   right_space_index="$(echo "$right_display_spaces" | jq '.[0]')"
-  right_second_space_index="$(echo "$right_display_spaces" | jq '.[1]')"
+  right_second_space_index="$(echo "$right_display_spaces" | jq '.[1] // empty')"
   # Build label deskN
   non_stream_space="desk${left_space_index}"
   bkp_terminal_space="desk${right_space_index}"
-  projector_preview_space="desk${right_second_space_index}"
+  # With a single space on the right display, the projector shares it with
+  # Ghostty
+  projector_preview_space="$bkp_terminal_space"
+  if [[ -n "$right_second_space_index" ]]; then
+    projector_preview_space="desk${right_second_space_index}"
+  fi
 
   # socialstream_preview_space="desk${left_second_space_index}"
   # # If wanna move chat to main screen, comment above and uncomnmnent below
@@ -406,15 +420,19 @@ elif [ "$display_count" -eq 3 ]; then
   # Label the spaces, if you don't this does NOT work
   yabai -m space "$left_space_index" --label "$non_stream_space"
   yabai -m space "$right_space_index" --label "$bkp_terminal_space"
-  yabai -m space "$right_second_space_index" --label "$projector_preview_space"
-  yabai -m space "$left_second_space_index" --label "$socialstream_preview_space" --layout bsp
+  if [[ -n "$left_second_space_index" ]]; then
+    yabai -m space "$left_second_space_index" --label "$socialstream_preview_space" --layout bsp
+  fi
   # after labeling them we can reference them
   yabai -m config --space "$left_space_index" top_padding 42
   yabai -m config --space "$left_space_index" right_padding 2
   yabai -m config --space "$right_space_index" top_padding 9
   yabai -m config --space "$right_space_index" right_padding 2
-  yabai -m config --space "$right_second_space_index" top_padding 9
-  yabai -m config --space "$right_second_space_index" right_padding 2
+  if [[ -n "$right_second_space_index" ]]; then
+    yabai -m space "$right_second_space_index" --label "$projector_preview_space"
+    yabai -m config --space "$right_second_space_index" top_padding 9
+    yabai -m config --space "$right_second_space_index" right_padding 2
+  fi
 fi
 log_startup_phase "spaces-configured"
 

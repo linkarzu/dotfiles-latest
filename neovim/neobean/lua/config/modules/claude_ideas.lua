@@ -320,6 +320,12 @@ local function head_row(idea)
     return nil
   end
   local pos = api.nvim_buf_get_extmark_by_id(idea.buf, ns_head, idea.head_mark, {})
+  -- an edit that replaced the whole note (set_lines 0, -1) pushes the mark
+  -- past the last line: that's no heading, restore_status anchors it again
+  local line = pos[1] and line_at(idea.buf, pos[1])
+  if not (line and line:match("^##%s")) then
+    return nil
+  end
   return pos[1]
 end
 
@@ -2474,8 +2480,9 @@ local function draw_tags(win, buf)
   api.nvim_win_call(win, function()
     for row, item in pairs(items) do
       local closed = vim.fn.foldclosed(row + 1)
-      -- skip a heading hidden inside a closed parent fold
-      if closed == -1 or closed == row + 1 then
+      -- skip a heading hidden inside a closed parent fold, and a mark past the
+      -- last line, which would stop the tags of every idea in the note
+      if row < count and (closed == -1 or closed == row + 1) then
         local below = closed == -1 and row + 1 or vim.fn.foldclosedend(row + 1)
         -- past the hidden meta line: a new idea has it right under its heading
         -- until the formatter adds a blank line between them
@@ -2639,6 +2646,11 @@ local function restore_status(buf)
   for _, h in ipairs(headings(buf)) do
     local sec = h.level == 2 and section(buf, h.row)
     local known = sec and sec.meta and sec.meta.session and ideas[sec.meta.session]
+    -- an idea whose anchor left its heading gets it back here, or its folder
+    -- tag and status stay blank until a restart
+    if known and known.buf == buf and head_row(known) ~= sec.head then
+      known = idea_for(buf, sec)
+    end
     -- a pending or done idea this Neovim knows follows its log too, which
     -- something else can add to (Meeting Manager's <leader>mys scheduling a
     -- livestream block in it); stopped, error and running ones keep their status

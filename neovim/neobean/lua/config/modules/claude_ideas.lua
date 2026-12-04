@@ -5053,6 +5053,19 @@ function M.setup()
       end, 200)
     end,
   })
+  -- a reload from disk (something else wrote the note, autocmds.lua's
+  -- checktime timer) doesn't move extmarks: with lines added above an idea,
+  -- its hidden-line mark lands on its heading and hides it, and its folder tag
+  -- goes off its heading. Those marks are made again right away, without
+  -- waiting for a TextChanged in the note's window
+  api.nvim_create_autocmd("FileChangedShellPost", {
+    group = group,
+    pattern = "*.md",
+    callback = function(ev)
+      conceal_meta(ev.buf)
+      restore_status(ev.buf)
+    end,
+  })
   -- this module loads after the first note is already on screen (keymaps run
   -- on VeryLazy), so its BufWinEnter has passed: draw its tags and status now
   for _, buf in ipairs(api.nvim_list_bufs()) do

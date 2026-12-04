@@ -433,9 +433,11 @@ elif [ "$display_count" -eq 3 ]; then
     yabai -m space "$right_space_index" --label "$obs_space"
     # socialstream's main window shows on the right otherwise, same as desk5
     yabai -m space "$socialstream_space" --mirror y-axis
-    yabai -m config --space "$left_space_index" top_padding 9
+    # sketchybar shows on both screens and ends 40pt from the top (height 45,
+    # y_offset -5), the menu bar auto-hides so yabai leaves no room for it
+    yabai -m config --space "$left_space_index" top_padding 42
     yabai -m config --space "$left_space_index" right_padding 2
-    yabai -m config --space "$right_space_index" top_padding 9
+    yabai -m config --space "$right_space_index" top_padding 42
     yabai -m config --space "$right_space_index" right_padding 2
   else
     # Label the spaces, if you don't this does NOT work

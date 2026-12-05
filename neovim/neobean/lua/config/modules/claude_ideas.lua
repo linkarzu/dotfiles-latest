@@ -2800,8 +2800,9 @@ local function conversations(path)
 end
 
 -- Typing only filters, matches keep the list's order (most used folders,
--- newest conversations), like fzf --no-sort in the ctrl+cmd+f7 zoxide picker
-local keep_order = { sort = { fields = { "idx" } } }
+-- newest conversations), like fzf --no-sort in the ctrl+cmd+f7 zoxide picker.
+-- Matches are exact substrings, fuzzy let "obs" match d-o-tfiles ~/github/dotfile-s
+local keep_order = { sort = { fields = { "idx" } }, matcher = { fuzzy = false } }
 
 -- New conversation, or continue one of the folder's recent conversations
 local function pick_conversation(path, title, done)

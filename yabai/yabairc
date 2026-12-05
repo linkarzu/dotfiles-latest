@@ -343,6 +343,7 @@ socialstream_preview_space="desk5"
 # Only set with the anyking P9 Pro side displays (3 displays below)
 obs_space=""
 socialstream_space=""
+youtube_studio_space=""
 # Single display → desk1
 if [ "$display_count" -eq 1 ]; then
   non_stream_space="desk1"
@@ -423,7 +424,8 @@ elif [ "$display_count" -eq 3 ]; then
   if [[ "$display_info" == *"P9PRO-L:"* && "$display_info" == *"P9PRO-R:"* ]]; then
     # anyking P9 Pro: OBS and its projector on the right screen's first desk,
     # mail, chat and browsers on its second one (I don't share that screen in
-    # OBS), every socialstream window on the left screen, Ghostty on desk2
+    # OBS), YouTube Studio on the left screen, every socialstream window on
+    # desk5 on the mac, Ghostty on desk2
     if [[ -z "$right_second_space_index" ]]; then
       # The second desk on the right screen is missing, create it and read the
       # space indexes again, a new space shifts the ones after it
@@ -456,12 +458,12 @@ elif [ "$display_count" -eq 3 ]; then
     fi
     bkp_terminal_space="desk2"
     obs_space="desk${right_space_index}"
-    socialstream_space="desk${left_space_index}"
+    youtube_studio_space="desk${left_space_index}"
+    # desk5 is bsp and mirrored for socialstream already
+    socialstream_space="desk5"
     projector_preview_space="$obs_space"
-    yabai -m space "$left_space_index" --label "$socialstream_space" --layout bsp
+    yabai -m space "$left_space_index" --label "$youtube_studio_space" --layout stack
     yabai -m space "$right_space_index" --label "$obs_space"
-    # socialstream's main window shows on the right otherwise, same as desk5
-    yabai -m space "$socialstream_space" --mirror y-axis
     # sketchybar shows on both screens and ends 40pt from the top (height 45,
     # y_offset -5), the menu bar auto-hides so yabai leaves no room for it
     yabai -m config --space "$left_space_index" top_padding 42
@@ -539,10 +541,11 @@ yabai -m rule --add app="^Telegram$" space="$non_stream_space"
 yabai -m rule --add app="^Ghostty$" space="$bkp_terminal_space"
 
 # anyking P9 Pro: added last so they win over the socialstream title rule and
-# the OBS rules above
+# the OBS and YouTube Studio rules above
 if [[ -n "$obs_space" ]]; then
   yabai -m rule --add app="^OBS Studio$" space="$obs_space"
   yabai -m rule --add app="^socialstream$" space="$socialstream_space"
+  yabai -m rule --add app="^(YouTube Studio|YouTubeStudio)$" space="$youtube_studio_space"
 fi
 
 # # exact title match

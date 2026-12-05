@@ -1402,8 +1402,34 @@ local function on_request(client, line)
   if not handler then
     return respond(nil, "Unknown method " .. tostring(req.method))
   end
+  local checked = req.method == "edit" or req.method == "append" or req.method == "rename"
+  local old = checked and api.nvim_buf_get_lines(idea.buf, 0, -1, false)
   local good, result = pcall(handler, idea, req.params or {})
-  if good then
+  if good and checked then
+    -- Harper's warnings on the lines that changed go back with the answer,
+    -- so Claude fixes its own mistakes before it finishes
+    local new = api.nvim_buf_get_lines(idea.buf, 0, -1, false)
+    local top, bottom = 0, 0
+    while top < #old and top < #new and old[top + 1] == new[top + 1] do
+      top = top + 1
+    end
+    while bottom < #old - top and bottom < #new - top and old[#old - bottom] == new[#new - bottom] do
+      bottom = bottom + 1
+    end
+    require("config.modules.harper").report(idea.buf, top, #new - bottom - 1, function(lines)
+      if not lines then
+        respond(result)
+      elseif #lines == 0 then
+        respond(result .. "\nHarper: no warnings on the lines you changed")
+      else
+        respond(
+          result
+            .. "\nHarper warnings on the lines you changed, fix them (or tell the user if Harper is wrong):\n"
+            .. table.concat(lines, "\n")
+        )
+      end
+    end)
+  elseif good then
     respond(result)
   else
     respond(nil, tostring(result):gsub("^.-:%d+: ", ""))

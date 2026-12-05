@@ -2928,6 +2928,13 @@ vim.keymap.set("n", "<leader>msr", function()
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(":spellr\n", true, false, true), "m", true)
 end, { desc = "[P]Spelling repeat" })
 
+-- Apply Harper's first "Replace with" fix to every Harper diagnostic in the
+-- file, it lists what it changed and u undoes all of it.
+-- See config/modules/harper.lua
+vim.keymap.set("n", "<leader>aS", function()
+  require("config.modules.harper").fix_all()
+end, { desc = "[P]Harper fix all in file" })
+
 -- Surround the http:// url that the cursor is currently in with ``
 vim.keymap.set("n", "gsu", function()
   local line = vim.api.nvim_get_current_line()

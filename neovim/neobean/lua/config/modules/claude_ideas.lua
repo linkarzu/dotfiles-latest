@@ -38,7 +38,8 @@
 -- - Claude can rename its own heading when I ask it to (the hidden line and
 --   the head extmark keep the idea attached)
 -- - Work happens in today's daily note: an idea I summon in another day's
---   (or unarchive) moves to the end of today's first, and the note it left
+--   (or unarchive, or reply to with r in its answer box) moves to the end of
+--   today's first, and the note it left
 --   gets a "## Claude moved" link to it (moves.leave_link). Its hidden line
 --   keeps started=<day it began>, <leader>ah shows it, and once it runs on
 --   more than one day its log gets "- 2026-12-06" lines above each day's runs
@@ -3356,8 +3357,9 @@ end
 -- An idea I summon in another day's daily note moves to the end of today's
 -- first, so the work I do today is in today's note and I don't jump between
 -- notes. The note it left keeps a link to it (after_move). A running idea,
--- or one with a question waiting, runs where it is. Returns where it is now
-function moves.live_to_today(buf, sec)
+-- or one with a question waiting, runs where it is. stay: the window keeps
+-- what it shows (a reply from the answer box). Returns where it is now
+function moves.live_to_today(buf, sec, stay)
   local today = today_note_for(buf)
   local why = today and cant_move(buf, sec, false)
   if not today or (why and why ~= "@cl; lines not sent") then
@@ -3376,8 +3378,10 @@ function moves.live_to_today(buf, sec)
   if not moved then
     return buf, sec
   end
-  show_heading(target, moved.head)
-  vim.notify("Moved to today's note, " .. vim.fn.fnamemodify(today, ":t:r"), vim.log.levels.INFO, { title = "Claude" })
+  if not stay then
+    show_heading(target, moved.head)
+  end
+  vim.notify(title .. ": moved to today's note, " .. vim.fn.fnamemodify(today, ":t:r"), vim.log.levels.INFO, { title = "Claude" })
   return target, moved
 end
 
@@ -5173,6 +5177,13 @@ reply_to = function(idea, text)
     vim.notify(idea.title .. ": its heading is gone from the note", vim.log.levels.WARN, { title = "Claude" })
     return
   end
+  -- in another day's daily note (a run that crossed midnight) it goes to
+  -- today's first, like <leader>aa does
+  moves.live_to_today(idea.buf, sec, true)
+  sec = idea_section(idea)
+  if not sec then
+    return
+  end
   local parts = {}
   for line in text:gmatch("[^\n]+") do
     if vim.trim(line) ~= "" then
@@ -5471,8 +5482,11 @@ M._queue = function()
   return queue
 end
 M._finish = finish
-M._live_to_today = function(buf, sec)
-  return moves.live_to_today(buf, sec)
+M._live_to_today = function(buf, sec, stay)
+  return moves.live_to_today(buf, sec, stay)
+end
+M._reply_to = function(idea, text)
+  return reply_to(idea, text)
 end
 M._warn_pending = warn_pending
 M._restore_status = restore_status

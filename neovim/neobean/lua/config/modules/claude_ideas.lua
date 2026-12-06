@@ -2179,6 +2179,11 @@ local function claude_env()
   local env = vim.fn.environ()
   -- the Claude hooks would paint this Neovim window as a Claude tab
   env.KITTY_WINDOW_ID, env.KITTY_PID = nil, nil
+  -- an idea's conversation compacts a bit before 500k tokens instead of near
+  -- the 1M window: every call re-reads all of it, and headings sat at 450k to
+  -- 880k for many runs, using up the 5-hour limit (Claude Code's own window
+  -- setting; a value already in my shell wins)
+  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = env.CLAUDE_CODE_AUTO_COMPACT_WINDOW or "500000"
   return env
 end
 

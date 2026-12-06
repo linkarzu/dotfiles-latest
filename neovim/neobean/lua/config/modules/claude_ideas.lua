@@ -4471,9 +4471,9 @@ end
 -- <leader>ar (reply): a "- @cl; " line from normal mode, like o and ;cl,
 -- to ask about the spot the cursor is on. On a list item it goes right after the
 -- item (its wrapped lines, sub-bullets and images stay with it) at the
--- item's indent, on a paragraph after the paragraph. On a heading it goes at
--- the end of the text under it, before the next heading (for an H2, my text
--- above Claude's reports). In the Claude log it's a follow-up, indented
+-- item's indent, on a paragraph after the paragraph. On a heading (H2 or
+-- H3) it goes at the top, right under it (past a Claude H2's hidden line),
+-- above everything else under it. In the Claude log it's a follow-up, indented
 -- under the entry the cursor is on. Insert mode at the end of the line
 local function list_indent(line)
   local indent = line:match("^(%s*)[-*+]%s") or line:match("^(%s*)%d+[.)]%s")
@@ -4509,32 +4509,22 @@ function M.prompt_below()
       after = after + 1
     end
   elseif line:match("^#+%s") then
-    -- the end of the text under the heading, before the next one
-    local stop = row + 1
-    while stop < count and not line_at(buf, stop):match("^#+%s") do
-      stop = stop + 1
-    end
+    -- at the top of the text under the heading: right under it, past the
+    -- hidden line of a Claude H2 and the blank line that follows, with no
+    -- blank line after it (the request covers what was there first)
     after = row
-    for r = stop - 1, row + 1, -1 do
-      if not blank(line_at(buf, r)) then
-        after = r
-        break
-      end
+    local next_text = row + 1
+    while next_text < count and blank(line_at(buf, next_text)) do
+      next_text = next_text + 1
     end
-    -- a list the text ends in keeps going at its top level, anything else
-    -- (the heading, the hidden line, a paragraph) gets a blank line first
-    local top
-    for r = after, row + 1, -1 do
-      local text = line_at(buf, r)
-      if blank(text) then
-        break
-      end
-      local i = list_indent(text)
-      if i and (not top or i < top) then
-        top = i
-      end
+    if next_text < count and line_at(buf, next_text):match(meta_pattern) then
+      after = next_text
     end
-    indent, blank_before = top or 0, top == nil
+    if after + 1 < count and blank(line_at(buf, after + 1)) then
+      after = after + 1
+    else
+      blank_before = true
+    end
   elseif not blank(line) then
     -- the list item the cursor is in (its first line, or a wrapped one)
     local item = row

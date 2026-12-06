@@ -1675,6 +1675,9 @@ local function system_prompt(idea, phone)
     '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
       .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
     "- Match the Markdown style of the user's note.",
+    "- An email you draft goes in the note inside a ```txt code block (subject line first, one line per"
+      .. " paragraph) so the user can copy it from Neovim, and you also copy that same text to the system"
+      .. " clipboard with pbcopy.",
     "- Your H3s in the section run newest first: a new report starts with its ### heading in"
       .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
       .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",

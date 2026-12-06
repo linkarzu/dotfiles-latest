@@ -673,6 +673,9 @@ local function choose(o, done)
   local sel, picked, rows = 1, {}, {}
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
+  -- its own filetype so stay-centered (skip_filetypes) leaves it alone: its
+  -- zz on the first option scrolled the question's top out of the box
+  vim.bo[buf].filetype = "claude_ideas_box"
 
   local function draw()
     local lines, desc = {}, {}
@@ -746,6 +749,11 @@ local function choose(o, done)
   vim.wo[win].wrap = false
 
   local function move(to)
+    -- a question taller than the box opens with the cursor on its first line:
+    -- the first j/k only goes down to the picked option
+    if api.nvim_win_get_cursor(win)[1] ~= rows[sel] then
+      to = sel
+    end
     sel = math.max(1, math.min(#items, to))
     draw()
     api.nvim_win_set_cursor(win, { rows[sel], 0 })
@@ -870,7 +878,14 @@ local function choose(o, done)
       o.on_goto()
     end)
   end
-  move(1)
+  -- the box opens at its top so I start reading the question: on the first
+  -- option when it all fits, on the first line when the question is taller
+  if height <= api.nvim_win_get_height(win) then
+    move(1)
+  else
+    api.nvim_win_set_cursor(win, { 1, 0 })
+  end
+  vim.fn.winrestview({ topline = 1 })
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer

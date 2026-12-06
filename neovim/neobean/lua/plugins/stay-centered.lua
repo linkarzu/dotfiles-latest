@@ -6,7 +6,8 @@ return {
     config = function()
       require("stay-centered").setup({
         -- Snacks dashboard manages its own cursor placement, so don't recenter it.
-        skip_filetypes = { "snacks_dashboard" },
+        -- The claude ideas question box opens at its top so I can read it.
+        skip_filetypes = { "snacks_dashboard", "claude_ideas_box" },
       })
       -- Define the keymap to toggle the stay-centered plugin
       -- I had to move this keymap here inside, otherwise the plugin started

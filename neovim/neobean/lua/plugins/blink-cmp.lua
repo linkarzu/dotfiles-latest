@@ -254,6 +254,41 @@ return {
     --   use_proximity = false,
     -- }
 
+    -- Linking a note with [[ in markdown lists the newest notes first: items
+    -- whose label starts with a YYYY-MM-DD date (daily notes and their
+    -- headings, from markdown-oxide) are ordered by that date, newest on top,
+    -- then by fuzzy score like before. Items without a date go after the dated
+    -- ones. Everywhere else blink's default sort stays: score, then sort_text.
+    -- Before this, a link search showed 12-05 above 12-06 and 11-11 above
+    -- 10-20, only by fuzzy score and frecency
+    local function newest_date(a, b)
+      local da = a.label:match("^%d%d%d%d%-%d%d%-%d%d")
+      local db = b.label:match("^%d%d%d%d%-%d%d%-%d%d")
+      if da == db then
+        return
+      end
+      if not da or not db then
+        return da ~= nil
+      end
+      return da > db
+    end
+    local default_sorts = { "score", "sort_text" }
+    local link_sorts = { newest_date, "score", "sort_text" }
+    opts.fuzzy = vim.tbl_deep_extend("force", opts.fuzzy or {}, {
+      sorts = function()
+        if vim.bo.filetype ~= "markdown" then
+          return default_sorts
+        end
+        local col = vim.api.nvim_win_get_cursor(0)[2]
+        local before = vim.api.nvim_get_current_line():sub(1, col)
+        -- inside an open [[ that isn't closed yet
+        if before:match("%[%[[^%]]*$") then
+          return link_sorts
+        end
+        return default_sorts
+      end,
+    })
+
     opts.snippets = {
       preset = "luasnip", -- Choose LuaSnip as the snippet engine
     }

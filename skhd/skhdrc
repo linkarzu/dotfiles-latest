@@ -9,7 +9,7 @@ shift + ctrl - f4 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-swi
 shift + ctrl - f5 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" 'Microsoft Teams'
 shift + ctrl - f6 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" YouTube
 shift + ctrl - f7 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" 'WhatsApp Web'
-shift + ctrl - f8 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" socialstream
+shift + ctrl - f8 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" socialstream '^Chat$'
 shift + ctrl - f9 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" OBS
 shift + ctrl - f10 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" 1Password
 # shift + ctrl - f11 : "$HOME/github/dotfiles-latest/scripts/macos/mac/misc/500-switchApp.sh" Spotify

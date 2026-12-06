@@ -2701,14 +2701,31 @@ local function restore_status(buf)
   end
 end
 
+-- Network mounts (the storage3 NFS shares under /System/Volumes/Data/mnt)
+-- stay out of the folder picker. Checking that they exist means a stat, and
+-- when storage3 is asleep or unreachable the hard automount makes that stat
+-- wait on the network, freezing Neovim for seconds before the picker opens
+local network_roots = { "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }
+
+local function on_network(path)
+  for _, root in ipairs(network_roots) do
+    if path == root or vim.startswith(path, root .. "/") then
+      return true
+    end
+  end
+  return false
+end
+
 local function folders(note)
   local items = {}
   local notes_root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
   table.insert(items, { label = "This note only", path = notes_root })
   local work = require("config.modules.daily_note").read_work_env_path("WORK_MAIN_DIR")
-  for _, path in ipairs(vim.fn.systemlist({ "zoxide", "query", "-l" })) do
+  -- --all: zoxide doesn't stat the folders itself (it would touch the NFS
+  -- ones), isdirectory below checks only the ones that are left
+  for _, path in ipairs(vim.fn.systemlist({ "zoxide", "query", "-l", "--all" })) do
     local inside_work = work and (path == work or vim.startswith(path, work .. "/"))
-    if path ~= "" and not inside_work and vim.fn.isdirectory(path) == 1 then
+    if path ~= "" and not inside_work and not on_network(path) and vim.fn.isdirectory(path) == 1 then
       table.insert(items, { label = vim.fn.fnamemodify(path, ":t"), path = path })
     end
   end

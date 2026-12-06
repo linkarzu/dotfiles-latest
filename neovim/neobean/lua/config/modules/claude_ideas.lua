@@ -2334,7 +2334,11 @@ dispatch = function(idea, quiet)
       end_row = b.last,
       end_col = #last_line,
       hl_group = "ClaudeIdeasSent",
-      right_gravity = false,
+      -- a line put right above it while Claude works (<leader>ar on the H2
+      -- puts its @cl; line there) pushes it down instead of joining it: in
+      -- the range it counted as sent, so it never went out and log_prompts
+      -- deleted it with this one
+      right_gravity = true,
       end_right_gravity = true,
       virt_text = { { " ⇢ sent", "ClaudeIdeasSent" } },
       virt_text_pos = "eol",

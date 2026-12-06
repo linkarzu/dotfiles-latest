@@ -62,7 +62,9 @@ local M = {}
 
 local api = vim.api
 local bridge = vim.fn.expand("~/github/dotfiles-latest/claude/claude-ideas-mcp.py")
-local kitty_bin = "/Applications/kitty.app/Contents/MacOS/kitty"
+-- the marks on the prompts a run got (sent.mark, sent.reanchor), in a
+-- table: the module is at Lua's limit of 200 locals
+local sent = {}
 local index_title = "Claude archive"
 -- the helpers that move ideas between days, in a table: the module is at
 -- Lua's limit of 200 locals
@@ -376,11 +378,32 @@ local function idea_section(idea)
 end
 
 local function mark_range(buf, ns, id)
+  if not id then
+    return nil
+  end
   local pos = api.nvim_buf_get_extmark_by_id(buf, ns, id, { details = true })
   if not pos[1] then
     return nil
   end
   return pos[1], pos[3].end_row or pos[1]
+end
+
+-- The mark on a prompt the run got, rows first..last: shown "⇢ sent", and
+-- log_prompts moves those rows to the Claude log when the run ends
+function sent.mark(buf, first, last)
+  return api.nvim_buf_set_extmark(buf, ns_prompt, first, 0, {
+    end_row = last,
+    end_col = #(line_at(buf, last) or ""),
+    hl_group = "ClaudeIdeasSent",
+    -- a line put right above it while Claude works (<leader>ar on the H2
+    -- puts its @cl; line there) pushes it down instead of joining it: in
+    -- the range it counted as sent, so it never went out and log_prompts
+    -- deleted it with this one
+    right_gravity = true,
+    end_right_gravity = true,
+    virt_text = { { " ⇢ sent", "ClaudeIdeasSent" } },
+    virt_text_pos = "eol",
+  })
 end
 
 local function inflight_starts(idea)
@@ -501,7 +524,7 @@ local function publish()
     return
   end
   published = key
-  local cmd = { kitty_bin, "@", "--to", "unix:/tmp/kitty-" .. pid, "set-user-vars", "--match", "id:" .. wid }
+  local cmd = { "/Applications/kitty.app/Contents/MacOS/kitty", "@", "--to", "unix:/tmp/kitty-" .. pid, "set-user-vars", "--match", "id:" .. wid }
   vim.list_extend(cmd, vars)
   pcall(vim.system, cmd, { text = true }, function()
     pcall(vim.system, { "/opt/homebrew/bin/sketchybar", "--trigger", "opencode_update" })
@@ -1901,12 +1924,17 @@ end
 -- Move the prompts that were sent to the Claude log, the newest run at the
 -- top; a follow-up written in the log stays under the entry it answers
 local function log_prompts(idea, summary)
-  local body, replies = {}, {}
+  -- the rows to move are the prompts' own, even after a reload from disk
+  sent.reanchor(idea)
+  local body, replies, lost = {}, {}, {}
   for _, p in ipairs(idea.inflight) do
     local first, last = mark_range(idea.buf, ns_prompt, p.mark)
     if first then
       local done = { first = first, last = last, text = p.text, indent = p.indent }
       table.insert(p.follows and replies or body, done)
+    else
+      -- not in the note anymore: its text is logged, no rows are deleted
+      table.insert(lost, { text = p.text, extra = {} })
     end
   end
   clear_inflight(idea)
@@ -1948,8 +1976,9 @@ local function log_prompts(idea, summary)
     squeeze_blank(idea.buf, body[i].first)
   end
   local entries = {}
-  for i, p in ipairs(body) do
-    table.insert(entries, string.format("- %s %s%s", stamp, p.text, i == #body and (" → " .. summary) or ""))
+  local items = vim.list_extend(lost, body)
+  for i, p in ipairs(items) do
+    table.insert(entries, string.format("- %s %s%s", stamp, p.text, i == #items and (" → " .. summary) or ""))
     vim.list_extend(entries, p.extra)
   end
   moves.log_entries(idea, entries, idea.finished)
@@ -2533,20 +2562,7 @@ dispatch = function(idea, quiet)
 
   local listed, with_images = {}, false
   for i, b in ipairs(blocks) do
-    local last_line = line_at(idea.buf, b.last)
-    local mark = api.nvim_buf_set_extmark(idea.buf, ns_prompt, b.first, 0, {
-      end_row = b.last,
-      end_col = #last_line,
-      hl_group = "ClaudeIdeasSent",
-      -- a line put right above it while Claude works (<leader>ar on the H2
-      -- puts its @cl; line there) pushes it down instead of joining it: in
-      -- the range it counted as sent, so it never went out and log_prompts
-      -- deleted it with this one
-      right_gravity = true,
-      end_right_gravity = true,
-      virt_text = { { " ⇢ sent", "ClaudeIdeasSent" } },
-      virt_text_pos = "eol",
-    })
+    local mark = sent.mark(idea.buf, b.first, b.last)
     table.insert(idea.inflight, { mark = mark, text = b.text, follows = b.follows, indent = b.indent })
     if b.follows then
       table.insert(
@@ -3340,6 +3356,69 @@ local function find_section(buf, session)
     local sec = h.level == 2 and section(buf, h.row)
     if sec and sec.meta and sec.meta.session == session then
       return sec
+    end
+  end
+end
+
+-- A reload from disk (autocmds.lua's checktime timer, after voice-inbox
+-- added a task from my phone) puts the note back without moving extmarks:
+-- with lines added above an idea, a sent prompt's mark stays on its old rows,
+-- now the lines above the prompt. When the run ended log_prompts deleted
+-- those: the idea's hidden line and the first lines of its prompt, so 3
+-- ideas lost their repo and status (2026-12-06). So a mark that isn't on the
+-- first line of a prompt anymore goes back to its prompt, found by its text
+-- (the nearest one with it), and follows its length. One that's gone from
+-- the note (or I edited it while Claude worked) loses its mark: log_prompts
+-- logs the text it was sent with without deleting anything, and an edited
+-- one goes out again as a new prompt when the run ends
+function sent.reanchor(idea)
+  if #idea.inflight == 0 or not (idea.buf and api.nvim_buf_is_valid(idea.buf)) then
+    return
+  end
+  local sec = find_section(idea.buf, idea.session)
+  -- its heading's mark went off it the same way (restore_status puts it back
+  -- too, but log_prompts finds the section by it right after this)
+  if sec and head_row(idea) ~= sec.head then
+    pcall(api.nvim_buf_del_extmark, idea.buf, ns_head, idea.head_mark)
+    idea.head_mark = api.nvim_buf_set_extmark(idea.buf, ns_head, sec.head, 0, {})
+  end
+  local blocks = sec and prompt_blocks(idea.buf, sec) or {}
+  local starts, taken, found = {}, {}, {}
+  for _, p in ipairs(idea.inflight) do
+    starts[p] = mark_range(idea.buf, ns_prompt, p.mark)
+  end
+  -- 1. still on its prompt; 2. its prompt elsewhere, the nearest one
+  local function match(p, ok)
+    local first, best = starts[p], nil
+    for i, b in ipairs(blocks) do
+      if
+        not taken[i]
+        and (b.follows ~= nil) == (p.follows ~= nil)
+        and ok(b, first)
+        and (not best or math.abs(b.first - (first or 0)) < math.abs(blocks[best].first - (first or 0)))
+      then
+        best = i
+      end
+    end
+    if best then
+      taken[best], found[p] = true, blocks[best]
+    end
+  end
+  for pass = 1, 2 do
+    for _, p in ipairs(idea.inflight) do
+      if p.mark and not found[p] then
+        match(p, function(b, first)
+          return b.text == p.text and (pass == 2 or b.first == first)
+        end)
+      end
+    end
+  end
+  for _, p in ipairs(idea.inflight) do
+    local b = found[p]
+    local first, last = mark_range(idea.buf, ns_prompt, p.mark)
+    if p.mark and not (b and b.first == first and b.last == last) then
+      pcall(api.nvim_buf_del_extmark, idea.buf, ns_prompt, p.mark)
+      p.mark = b and sent.mark(idea.buf, b.first, b.last) or nil
     end
   end
 end
@@ -5520,6 +5599,13 @@ function M.setup()
         conceal_meta(ev.buf)
         restore_status(ev.buf)
         warn_pending(ev.buf)
+        -- an edit that replaced the whole note (set_lines 0, -1) leaves the
+        -- sent marks where they were too
+        for _, idea in pairs(ideas) do
+          if idea.buf == ev.buf then
+            sent.reanchor(idea)
+          end
+        end
       end, 200)
     end,
   })
@@ -5534,6 +5620,11 @@ function M.setup()
     callback = function(ev)
       conceal_meta(ev.buf)
       restore_status(ev.buf)
+      for _, idea in pairs(ideas) do
+        if idea.buf == ev.buf then
+          sent.reanchor(idea)
+        end
+      end
     end,
   })
   -- this module loads after the first note is already on screen (keymaps run

@@ -37,6 +37,11 @@
 --   claude_ideas_* user vars that kitty/tab_bar.py reads
 -- - Claude can rename its own heading when I ask it to (the hidden line and
 --   the head extmark keep the idea attached)
+-- - Work happens in today's daily note: an idea I summon in another day's
+--   (or unarchive) moves to the end of today's first, and the note it left
+--   gets a "## Claude moved" link to it (moves.leave_link). Its hidden line
+--   keeps started=<day it began>, <leader>ah shows it, and once it runs on
+--   more than one day its log gets "- 2026-12-06" lines above each day's runs
 -- - Done ideas move to an archive file next to the note with <leader>aA (all
 --   of them) or <leader>au (this one, or back from the archive file), see
 --   "archive" below. <leader>ah still lists them, tagged archived
@@ -54,8 +59,12 @@ local api = vim.api
 local bridge = vim.fn.expand("~/github/dotfiles-latest/claude/claude-ideas-mcp.py")
 local kitty_bin = "/Applications/kitty.app/Contents/MacOS/kitty"
 local index_title = "Claude archive"
--- not ideas: the note's own H2 and the archive index (see "archive" below)
-local skip_titles = { ["Daily Note"] = true, [index_title] = true }
+-- the helpers that move ideas between days, in a table: the module is at
+-- Lua's limit of 200 locals
+local moves = { title = "Claude moved" }
+-- not ideas: the note's own H2, the archive index (see "archive" below) and
+-- the links to ideas that moved to another day (leave_link)
+local skip_titles = { ["Daily Note"] = true, [index_title] = true, [moves.title] = true }
 local meta_pattern = "^<!%-%- claude (.-) %-%->%s*$"
 local log_heading = "### Claude log"
 
@@ -134,6 +143,33 @@ local function parse_meta(text)
     meta[key] = value
   end
   return meta
+end
+
+-- Sets key=value on the hidden line at row (replaces it when it's there)
+function moves.set_meta(buf, row, key, value)
+  local line = line_at(buf, row)
+  local new, n = line:gsub("(%s" .. key .. "=)%S+", "%1" .. value)
+  if n == 0 then
+    new = line:gsub("%s*%-%->%s*$", " " .. key .. "=" .. value .. " -->")
+  end
+  api.nvim_buf_set_lines(buf, row, row + 1, false, { new })
+end
+
+-- The day of a daily note (2026-11-26-Thursday.md, its -archive.md too) from
+-- its file name, nil for other notes
+function moves.note_date(path)
+  return vim.fn.fnamemodify(path, ":t"):match("^(%d%d%d%d%-%d%d%-%d%d)")
+end
+
+-- Once an idea runs on more than one day its Claude log gets day lines,
+-- "- 2026-11-26" above the runs of that day (log_prompts), so the HH:MM of
+-- each entry says when. An idea that never leaves its day has none
+function moves.day_line(day)
+  return "- " .. day
+end
+
+function moves.parse_day(line)
+  return line and line:match("^[-*+]%s+(%d%d%d%d%-%d%d%-%d%d)%s*$")
 end
 
 -- The section of the H2 at head_row. Rows are 0-based and inclusive:
@@ -1770,6 +1806,46 @@ local function newest_first(idea, sec)
   })
 end
 
+-- The newest day line of the section's Claude log (the first, newest first)
+-- and its row, and whether the log has any entries
+function moves.log_day(buf, sec)
+  if not sec.log_row then
+    return nil, nil, false
+  end
+  local entries = false
+  for row = sec.log_row + 1, sec.last do
+    local line = line_at(buf, row)
+    local day = moves.parse_day(line)
+    if day then
+      return day, row, true
+    end
+    entries = entries or line:match("^[-*+]%s") ~= nil
+  end
+  return nil, nil, entries
+end
+
+-- Row where a new run goes in the log: right under the heading and its blank
+-- line (with the lines to put first when that blank line is missing)
+function moves.log_top(buf, sec)
+  local row = sec.log_row + 1
+  if blank(line_at(buf, row) or "") then
+    return row + 1, {}
+  end
+  return row, { "" }
+end
+
+-- The runs already in the log get the day they ran on when they don't have
+-- one, before the idea moves to another day's note (that day is lost there)
+function moves.date_log(buf, sec, day)
+  local dated, _, entries = moves.log_day(buf, sec)
+  if dated or not entries then
+    return
+  end
+  local row, insert = moves.log_top(buf, sec)
+  table.insert(insert, moves.day_line(day))
+  api.nvim_buf_set_lines(buf, row, row, false, insert)
+end
+
 -- Move the prompts that were sent to the Claude log, the newest run at the
 -- top; a follow-up written in the log stays under the entry it answers
 local function log_prompts(idea, summary)
@@ -1836,14 +1912,26 @@ local function log_prompts(idea, summary)
   if sec.log_row then
     -- right under the heading and its blank line, no blank line between
     -- this run and the one below
-    local row = sec.log_row + 1
-    local insert = {}
-    if blank(line_at(idea.buf, row) or "") then
+    local row, insert = moves.log_top(idea.buf, sec)
+    -- a run on another day than the newest one gets its day line; runs
+    -- without one in another day's daily note ran on that day
+    local today = os.date("%F", idea.finished)
+    local day, day_row, any = moves.log_day(idea.buf, sec)
+    local older
+    if not day and any then
+      day = moves.note_date(api.nvim_buf_get_name(idea.buf))
+      older = day and day ~= today and moves.day_line(day) or nil
+    end
+    if day and day ~= today then
+      table.insert(insert, moves.day_line(today))
+    elseif day and day_row == row then
+      -- today's runs go under today's line
       row = row + 1
-    else
-      table.insert(insert, "")
     end
     vim.list_extend(insert, entries)
+    if older then
+      table.insert(insert, older)
+    end
     local next_line = line_at(idea.buf, row)
     if next_line ~= nil and (blank(next_line) == false) and next_line:match("^#") then
       table.insert(insert, "")
@@ -2443,23 +2531,25 @@ local function conceal_meta(buf)
       end
     end
   end
-  -- the archive index (rebuild_index) is one folded line: how many it lists
-  local index_row, count
+  -- the archive index (rebuild_index) and the moved links (leave_link) are
+  -- one folded line each: how many they list
+  local lists = { ["## " .. index_title] = "archived idea", ["## " .. moves.title] = "moved idea" }
+  local counts, index_row = {}, nil
   for i, line in ipairs(lines) do
     if line:match("^##%s") or line:match("^#%s") then
+      index_row = lists[line] and i - 1 or nil
       if index_row then
-        break
-      end
-      if line == "## " .. index_title then
-        index_row, count = i - 1, 0
+        counts[index_row] = { what = lists[line], n = 0 }
       end
     elseif index_row and line:match("^%s*[-*+]%s+%[%[") then
-      count = count + 1
+      counts[index_row].n = counts[index_row].n + 1
     end
   end
-  if index_row and count > 0 then
-    local mark = api.nvim_buf_set_extmark(buf, ns_repo, index_row, 0, {})
-    repo_tags[buf][mark] = count .. (count == 1 and " archived idea" or " archived ideas")
+  for row, c in pairs(counts) do
+    if c.n > 0 then
+      local mark = api.nvim_buf_set_extmark(buf, ns_repo, row, 0, {})
+      repo_tags[buf][mark] = c.n .. " " .. c.what .. (c.n == 1 and "" or "s")
+    end
   end
 end
 
@@ -3092,6 +3182,25 @@ local function load_archive(note)
   return buf
 end
 
+-- Lines after the note's "## Daily Note" section (after its H1 without one)
+function moves.insert_after_daily(note, lines)
+  local first, last = 0, -1
+  for _, h in ipairs(headings(note)) do
+    if h.level == 2 and h.title == "Daily Note" then
+      local sec = section(note, h.row)
+      first, last = sec.head, sec.last
+      break
+    elseif h.level == 1 and last < 0 then
+      first, last = h.row, h.row
+    end
+  end
+  if last < 0 then
+    api.nvim_buf_set_lines(note, 0, 0, false, vim.list_extend(lines, { "" }))
+  else
+    insert_after_text(note, first, last, lines)
+  end
+end
+
 -- The "## Claude archive" H2 of the daily note: a wiki link to each idea in
 -- the archive file, so the note shows what was worked on that day and
 -- markdown-oxide can jump there. Always rebuilt from the archive's H2s, never
@@ -3116,21 +3225,48 @@ local function rebuild_index(note, archive)
   end
   table.insert(lines, 1, "## " .. index_title)
   table.insert(lines, 2, "")
-  local first, last = 0, -1
+  moves.insert_after_daily(note, lines)
+end
+
+-- Ideas that moved to another day's note (an old idea I summon, or unarchive,
+-- goes to today's) leave a wiki link in a "## Claude moved" H2 of the note
+-- they left, so that day still shows what I worked on and markdown-oxide
+-- jumps to where it went. Each move leaves one, the trail goes back to the
+-- day it started (started= on its hidden line)
+function moves.leave_link(note, title, target_path)
+  local link = "- [[" .. vim.fn.fnamemodify(target_path, ":t:r") .. "#" .. title .. "]]"
   for _, h in ipairs(headings(note)) do
-    if h.level == 2 and h.title == "Daily Note" then
+    if h.level == 2 and h.title == moves.title then
+      -- under the last link, no blank line between them
       local sec = section(note, h.row)
-      first, last = sec.head, sec.last
-      break
-    elseif h.level == 1 and last < 0 then
-      first, last = h.row, h.row
+      local row = sec.last
+      while row > sec.head and blank(line_at(note, row)) do
+        row = row - 1
+      end
+      local insert = row == sec.head and { "", link } or { link }
+      if not blank(line_at(note, row + 1) or "") then
+        table.insert(insert, "")
+      end
+      api.nvim_buf_set_lines(note, row + 1, row + 1, false, insert)
+      return
     end
   end
-  if last < 0 then
-    api.nvim_buf_set_lines(note, 0, 0, false, vim.list_extend(lines, { "" }))
-  else
-    insert_after_text(note, first, last, lines)
+  moves.insert_after_daily(note, { "## " .. moves.title, "", link })
+end
+
+-- Bookkeeping once an idea is in another day's note: its start date (the
+-- note it left, for ideas from before started=), the day of the runs it
+-- already has, and the link in the note it left (own: that daily note)
+function moves.after_move(own, target, target_path, session, title)
+  local day = moves.note_date(api.nvim_buf_get_name(own))
+  local sec = find_section(target, session)
+  if day and sec and sec.meta_row then
+    if not sec.meta.started then
+      moves.set_meta(target, sec.meta_row, "started", day)
+    end
+    moves.date_log(target, section(target, sec.head), day)
   end
+  moves.leave_link(own, title, target_path)
 end
 
 -- Moves the sections (the note's order) to the end of the archive file
@@ -3173,6 +3309,9 @@ local function unarchive_section(archive, sec)
   local lines = rebase_images(cut_section(archive, sec), vim.fs.dirname(path), vim.fs.dirname(target_path))
   append_to_note(target, lines)
   rebuild_index(own, archive)
+  if own ~= target then
+    moves.after_move(own, target, target_path, sec.meta.session, sec.title)
+  end
   save_note(target)
   save_note(own)
   save_note(archive)
@@ -3212,6 +3351,34 @@ local function unarchive(archive, sec)
   show_heading(note, moved.head)
   drop_if_empty(archive, note)
   return note, moved
+end
+
+-- An idea I summon in another day's daily note moves to the end of today's
+-- first, so the work I do today is in today's note and I don't jump between
+-- notes. The note it left keeps a link to it (after_move). A running idea,
+-- or one with a question waiting, runs where it is. Returns where it is now
+function moves.live_to_today(buf, sec)
+  local today = today_note_for(buf)
+  local why = today and cant_move(buf, sec, false)
+  if not today or (why and why ~= "@cl; lines not sent") then
+    return buf, sec
+  end
+  local session, title = sec.meta.session, sec.title
+  local from_dir = vim.fs.dirname(api.nvim_buf_get_name(buf))
+  local lines = rebase_images(cut_section(buf, sec), from_dir, vim.fs.dirname(today))
+  local target = load_note(today)
+  append_to_note(target, lines)
+  moves.after_move(buf, target, today, session, title)
+  save_note(buf)
+  save_note(target)
+  follow({ session }, buf, target)
+  local moved = find_section(target, session)
+  if not moved then
+    return buf, sec
+  end
+  show_heading(target, moved.head)
+  vim.notify("Moved to today's note, " .. vim.fn.fnamemodify(today, ":t:r"), vim.log.levels.INFO, { title = "Claude" })
+  return target, moved
 end
 
 -- <leader>aA: every done idea of this note to its archive file
@@ -3332,7 +3499,12 @@ local function new_idea(buf, block)
     -- a placeholder no other heading has, Claude renames it
     local head = append_to_note(target, {
       "## " .. unique_new_title(target),
-      string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~")),
+      string.format(
+        "<!-- claude session=%s cwd=%s started=%s -->",
+        session,
+        vim.fn.fnamemodify(choice.path, ":~"),
+        os.date("%F")
+      ),
       "",
       request,
     })
@@ -3380,6 +3552,9 @@ function M.summon()
       if not buf then
         return
       end
+    else
+      -- and one in another day's daily note runs in today's
+      buf, sec = moves.live_to_today(buf, sec)
     end
     dispatch(idea_for(buf, sec))
     return
@@ -3423,7 +3598,12 @@ function M.summon()
         if not session or not row then
           return
         end
-        local line = string.format("<!-- claude session=%s cwd=%s -->", session, vim.fn.fnamemodify(choice.path, ":~"))
+        local line = string.format(
+          "<!-- claude session=%s cwd=%s started=%s -->",
+          session,
+          vim.fn.fnamemodify(choice.path, ":~"),
+          os.date("%F")
+        )
         api.nvim_buf_set_lines(buf, row + 1, row + 1, false, { line })
         conceal_meta(buf)
         local fresh = section(buf, row)
@@ -4724,6 +4904,8 @@ local function scan_ideas(root)
           note = vim.fn.fnamemodify(file, ":t:r"),
           folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
           session = meta.session,
+          -- the day it started, when it moved on from that day's note
+          started = meta.started ~= moves.note_date(file) and meta.started or nil,
           archived = is_archive(file),
           status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
           pending = pending_left(meta.session, lines, head),
@@ -4762,6 +4944,9 @@ function M.history(opts)
     if item.archived then
       table.insert(words, "archived")
     end
+    if item.started then
+      table.insert(words, "started " .. item.started)
+    end
     if item.pending then
       table.insert(words, "pending " .. item.pending)
     end
@@ -4777,6 +4962,9 @@ function M.history(opts)
         { item.title, "Title" },
         { "  ·  " .. item.note .. "  ·  " .. item.folder, "Comment" },
       }
+      if item.started then
+        table.insert(ret, { "  ·  started " .. item.started, "Comment" })
+      end
       if item.archived then
         table.insert(ret, { "  archived", "ClaudeIdeasArchived" })
       end
@@ -5283,6 +5471,9 @@ M._queue = function()
   return queue
 end
 M._finish = finish
+M._live_to_today = function(buf, sec)
+  return moves.live_to_today(buf, sec)
+end
 M._warn_pending = warn_pending
 M._restore_status = restore_status
 M._pending_left = pending_left

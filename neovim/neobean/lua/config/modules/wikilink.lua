@@ -147,4 +147,123 @@ function M.goto_definition()
   vim.cmd("normal! zv")
 end
 
+-- Auto-wrap while typing (formatoptions t) breaks a line at its last blank
+-- before textwidth, and that blank can be inside a [[file#heading]]. It
+-- happens when markdown-oxide's completion inserts a long link: the line was
+-- short when insert started, so the next key you type wraps it mid link.
+-- formatexpr (set for markdown in autocmds.lua) runs for that wrap: when Vim's
+-- break would land inside a link, it breaks before the [[ or after the ]]
+-- instead, or not at all. Any other wrap, and gq, work like before
+
+-- {first, last} byte columns (1-based) of each [[...]] on the line, an
+-- unclosed [[ (a link still being typed) runs to the end of the line
+local function link_spans(line)
+  local spans = {}
+  local init = 1
+  while true do
+    local s = line:find("[[", init, true)
+    if not s then
+      return spans
+    end
+    local e = line:find("]]", s + 2, true)
+    if not e then
+      spans[#spans + 1] = { s, #line }
+      return spans
+    end
+    while line:sub(e + 2, e + 2) == "]" do
+      e = e + 1
+    end
+    spans[#spans + 1] = { s, e + 1 }
+    init = e + 2
+  end
+end
+
+-- The line's leader (indent, "- ", "1. ", "> ") and the one its wrapped line
+-- gets: spaces under a list marker, the same "> " in a quote
+local function leaders(line)
+  local quote = line:match("^%s*>[>%s]*")
+  if quote then
+    return quote, quote
+  end
+  local list = line:match("^%s*[-*+]%s+") or line:match("^%s*%d+[.)]%s+")
+  if list then
+    return list, string.rep(" ", #list)
+  end
+  local indent = line:match("^%s*")
+  return indent, indent
+end
+
+local function insert_wrap()
+  local lnum = vim.v.lnum
+  local line = api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
+  local spans = link_spans(line)
+  if #spans == 0 then
+    return 1
+  end
+  local tw = vim.bo.textwidth > 0 and vim.bo.textwidth or 79
+  local row, cur = unpack(api.nvim_win_get_cursor(0))
+  if row ~= lnum then
+    return 1
+  end
+  local lead, lead2 = leaders(line)
+  local function in_link(i)
+    for _, s in ipairs(spans) do
+      if i >= s[1] and i <= s[2] then
+        return true
+      end
+    end
+    return false
+  end
+  -- Vim's pick, then ours: the last blank before the cursor that fits in
+  -- textwidth, or the first one when none fits. Ours skips blanks in links
+  local vim_pick, vim_first, pick, first
+  for i = #lead + 1, cur do
+    if line:sub(i, i):match("%s") then
+      local fits = vim.fn.strdisplaywidth(line:sub(1, i - 1)) <= tw
+      vim_first = vim_first or i
+      if fits then
+        vim_pick = i
+      end
+      if not in_link(i) then
+        first = first or i
+        if fits then
+          pick = i
+        end
+      end
+    end
+  end
+  vim_pick = vim_pick or vim_first
+  pick = pick or first
+  if not vim_pick or not in_link(vim_pick) then
+    return 1
+  end
+  if not pick then
+    -- the link starts the line's text: leave it long, the blank after ]]
+    -- is where it wraps once you type on
+    return 0
+  end
+  -- break at the whole run of blanks around pick
+  local s, e = pick, pick
+  while s > #lead + 1 and line:sub(s - 1, s - 1):match("%s") do
+    s = s - 1
+  end
+  while line:sub(e + 1, e + 1):match("%s") do
+    e = e + 1
+  end
+  local before, after = line:sub(1, s - 1), line:sub(e + 1)
+  api.nvim_buf_set_lines(0, lnum - 1, lnum, false, { before, lead2 .. after })
+  api.nvim_win_set_cursor(0, { lnum + 1, #lead2 + math.max(cur - e, 0) })
+  return 0
+end
+
+function M.formatexpr()
+  if vim.fn.mode():match("^[iR]") then
+    return insert_wrap()
+  end
+  if _G.LazyVim then
+    return LazyVim.format.formatexpr()
+  end
+  return 1
+end
+
 return M

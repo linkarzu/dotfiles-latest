@@ -190,6 +190,17 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+-- Auto-wrap while typing never breaks a [[wikilink]] in markdown, like the long
+-- ones markdown-oxide's completion inserts. gq still goes to LazyVim's
+-- formatexpr. See lua/config/modules/wikilink.lua
+vim.api.nvim_create_autocmd("FileType", {
+  group = augroup("markdown_wikilink_wrap"),
+  pattern = "markdown",
+  callback = function(args)
+    vim.bo[args.buf].formatexpr = "v:lua.require'config.modules.wikilink'.formatexpr()"
+  end,
+})
+
 -- No sign column in markdown. The gutter is numberwidth 5 + 2 for signs, and
 -- render-markdown's checkbox icon adds 2 cells Neovim counts when wrapping, so
 -- a task line at prettier's printWidth 70 needs 72 columns. Dropping the

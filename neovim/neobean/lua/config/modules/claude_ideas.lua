@@ -2747,58 +2747,126 @@ end
 
 -- ─── summoning ─────────────────────────────────────────────────────────────
 
--- Hides the hidden lines and tags each idea's H2 with its folder, so I can
--- tell which repo an idea works in without unfolding it
-local function conceal_meta(buf)
-  if not api.nvim_buf_is_valid(buf) then
-    return
-  end
-  api.nvim_buf_clear_namespace(buf, ns_meta, 0, -1)
-  api.nvim_buf_clear_namespace(buf, ns_repo, 0, -1)
-  repo_tags[buf] = {}
-  local lines = lines_of(buf, 0, -1)
-  for i, line in ipairs(lines) do
-    local meta_text = line:match(meta_pattern)
-    if meta_text then
-      api.nvim_buf_set_extmark(buf, ns_meta, i - 1, 0, { conceal_lines = "" })
-      -- its heading: the line above, past the blank lines a formatter adds
-      local h = i - 1
-      while h > 0 and blank(lines[h]) do
-        h = h - 1
+-- Hides the hidden lines and tags each idea's H2 with its folder and how full
+-- its conversation is, so I can tell which repo an idea works in and when to
+-- start a new one without unfolding it
+-- (context_tokens lives inside it: the module is at Lua's limit of 200
+-- locals)
+local conceal_meta = (function()
+  -- How full an idea's conversation is: the tokens its last reply was sent
+  -- (input + cache read + cache write), or what a compaction after it left.
+  -- From the end of its transcript, read again only when the file changed
+  local context_cache = {} -- path -> { size, mtime, tokens }
+  local function context_tokens(session)
+    local path = session
+      and vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. session .. ".jsonl", false, true)[1]
+    local stat = path and vim.uv.fs_stat(path)
+    if not stat then
+      return nil
+    end
+    local hit = context_cache[path]
+    if hit and hit.size == stat.size and hit.mtime == stat.mtime.sec then
+      return hit.tokens
+    end
+    local fd = vim.uv.fs_open(path, "r", 438)
+    if not fd then
+      return nil
+    end
+    local tokens
+    -- the last 256 KB, all of it when a pasted image or a long result pushes
+    -- the last reply further back
+    for _, want in ipairs({ 262144, stat.size }) do
+      local from = math.max(0, stat.size - want)
+      local data = vim.uv.fs_read(fd, stat.size - from, from) or ""
+      local lines = vim.split(data, "\n", { plain = true })
+      for i = #lines, (from > 0 and 2 or 1), -1 do
+        local line = lines[i]
+        if line:find('"compact_boundary"', 1, true) then
+          local ok, d = pcall(vim.json.decode, line)
+          local post = ok and type(d) == "table" and type(d.compactMetadata) == "table" and d.compactMetadata.postTokens
+          if type(post) == "number" then
+            tokens = post
+            break
+          end
+        elseif line:find('"type":"assistant"', 1, true) and line:find('"usage"', 1, true) then
+          local ok, d = pcall(vim.json.decode, line)
+          local u = ok and type(d) == "table" and not d.isSidechain and type(d.message) == "table" and d.message.usage
+          if type(u) == "table" then
+            tokens = (tonumber(u.input_tokens) or 0)
+              + (tonumber(u.cache_read_input_tokens) or 0)
+              + (tonumber(u.cache_creation_input_tokens) or 0)
+            if tokens > 0 then
+              break
+            end
+            tokens = nil
+          end
+        end
       end
-      local hashes = h > 0 and lines[h]:match("^(##)%s+%S")
-      if hashes then
-        local cwd = parse_meta(meta_text).cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
-        local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
-        -- on the H2's render-markdown background (Headline2Bg), the tag's own
-        -- group only sets the text color
-        -- only an anchor on the heading, draw_tags shows it
-        local mark = api.nvim_buf_set_extmark(buf, ns_repo, h - 1, 0, {})
-        repo_tags[buf][mark] = folder
+      if tokens or from == 0 then
+        break
+      end
+    end
+    vim.uv.fs_close(fd)
+    context_cache[path] = { size = stat.size, mtime = stat.mtime.sec, tokens = tokens }
+    return tokens
+  end
+
+  return function(buf)
+    if not api.nvim_buf_is_valid(buf) then
+      return
+    end
+    api.nvim_buf_clear_namespace(buf, ns_meta, 0, -1)
+    api.nvim_buf_clear_namespace(buf, ns_repo, 0, -1)
+    repo_tags[buf] = {}
+    local lines = lines_of(buf, 0, -1)
+    for i, line in ipairs(lines) do
+      local meta_text = line:match(meta_pattern)
+      if meta_text then
+        api.nvim_buf_set_extmark(buf, ns_meta, i - 1, 0, { conceal_lines = "" })
+        -- its heading: the line above, past the blank lines a formatter adds
+        local h = i - 1
+        while h > 0 and blank(lines[h]) do
+          h = h - 1
+        end
+        local hashes = h > 0 and lines[h]:match("^(##)%s+%S")
+        if hashes then
+          local meta = parse_meta(meta_text)
+          local cwd = meta.cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
+          local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
+          local tokens = context_tokens(meta.session)
+          if tokens then
+            folder = folder .. " " .. math.floor(tokens / 1000 + 0.5) .. "k"
+          end
+          -- on the H2's render-markdown background (Headline2Bg), the tag's own
+          -- group only sets the text color
+          -- only an anchor on the heading, draw_tags shows it
+          local mark = api.nvim_buf_set_extmark(buf, ns_repo, h - 1, 0, {})
+          repo_tags[buf][mark] = folder
+        end
+      end
+    end
+    -- the archive index (rebuild_index) and the moved links (leave_link) are
+    -- one folded line each: how many they list
+    local lists = { ["## " .. index_title] = "archived idea", ["## " .. moves.title] = "moved idea" }
+    local counts, index_row = {}, nil
+    for i, line in ipairs(lines) do
+      if line:match("^##%s") or line:match("^#%s") then
+        index_row = lists[line] and i - 1 or nil
+        if index_row then
+          counts[index_row] = { what = lists[line], n = 0 }
+        end
+      elseif index_row and line:match("^%s*[-*+]%s+%[%[") then
+        counts[index_row].n = counts[index_row].n + 1
+      end
+    end
+    for row, c in pairs(counts) do
+      if c.n > 0 then
+        local mark = api.nvim_buf_set_extmark(buf, ns_repo, row, 0, {})
+        repo_tags[buf][mark] = c.n .. " " .. c.what .. (c.n == 1 and "" or "s")
       end
     end
   end
-  -- the archive index (rebuild_index) and the moved links (leave_link) are
-  -- one folded line each: how many they list
-  local lists = { ["## " .. index_title] = "archived idea", ["## " .. moves.title] = "moved idea" }
-  local counts, index_row = {}, nil
-  for i, line in ipairs(lines) do
-    if line:match("^##%s") or line:match("^#%s") then
-      index_row = lists[line] and i - 1 or nil
-      if index_row then
-        counts[index_row] = { what = lists[line], n = 0 }
-      end
-    elseif index_row and line:match("^%s*[-*+]%s+%[%[") then
-      counts[index_row].n = counts[index_row].n + 1
-    end
-  end
-  for row, c in pairs(counts) do
-    if c.n > 0 then
-      local mark = api.nvim_buf_set_extmark(buf, ns_repo, row, 0, {})
-      repo_tags[buf][mark] = c.n .. " " .. c.what .. (c.n == 1 and "" or "s")
-    end
-  end
-end
+end)()
 
 -- A line hidden by conceal_lines (the meta line, gapless fold spacing)
 local function concealed(buf, row)

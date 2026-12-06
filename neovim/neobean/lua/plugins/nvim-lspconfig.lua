@@ -111,6 +111,19 @@ return {
       },
       -- markdown-oxide
       markdown_oxide = {
+        -- gd also follows [[file#heading]] links that are broken over lines or
+        -- point to a heading with [ ] in it, markdown-oxide can't do those
+        -- ~/github/dotfiles-latest/neovim/neobean/lua/config/modules/wikilink.lua
+        keys = {
+          {
+            "gd",
+            function()
+              require("config.modules.wikilink").goto_definition()
+            end,
+            desc = "Goto Definition (wiki links too)",
+            has = "definition",
+          },
+        },
         -- markdown-oxide reports routine vault activity as warnings and errors,
         -- causing lsp.log to grow rapidly without providing useful diagnostics.
         handlers = {

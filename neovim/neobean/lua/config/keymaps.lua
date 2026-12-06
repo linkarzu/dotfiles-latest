@@ -2417,6 +2417,14 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   vim.keymap.set("n", "<leader>an", function()
     claude_ideas.new_section({ keymap = true })
   end, { desc = "[P]New idea (like ;newcl), on a task moves it in" })
+  vim.keymap.set("x", "<leader>an", function()
+    local first, last = vim.fn.line("v"), vim.fn.line(".")
+    if first > last then
+      first, last = last, first
+    end
+    vim.cmd("normal! \27")
+    claude_ideas.new_section({ keymap = true, first = first - 1, last = last - 1 })
+  end, { desc = "[P]New idea with the selected tasks moved in" })
   vim.keymap.set("n", "<leader>ar", claude_ideas.prompt_below, { desc = "[P]Reply with an @cl; line below (like o ;cl)" })
 end
 

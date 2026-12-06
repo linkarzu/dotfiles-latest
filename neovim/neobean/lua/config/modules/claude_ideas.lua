@@ -4420,24 +4420,45 @@ function M.new_section(opts)
   end
   -- <leader>an on a task ("- [ ] text", open or done) moves it into the new
   -- idea: its text after "- @cl; ", its indented lines (wrapped text,
-  -- details, images) under it, the task gone from where it was
+  -- details, images) under it, the task gone from where it was. In visual
+  -- mode (opts.first/opts.last) every selected task moves: the first one is
+  -- the request, the others plain "- text" bullets right under it at the
+  -- same indent (no checkbox, no blank lines, so they go with the request)
   local moved = {}
   if opts.keymap then
-    local task = line_at(buf, row)
-    local indent, text = task:match("^(%s*)[-*+]%s+%[.%]%s*(.-)%s*$")
+    local task_pattern = "^(%s*)([-*+]%s+)%[.%]%s*(.-)%s*$"
+    local first = opts.first or row
+    local sel_last = opts.last or row
+    while first < sel_last and not line_at(buf, first):match(task_pattern) do
+      first = first + 1
+    end
+    local indent, _, text = line_at(buf, first):match(task_pattern)
     if indent then
       moved[1] = text
-      local last = row
+      -- the last selected line's wrapped text and details come along
+      local last = sel_last
       while true do
         local next_line = line_at(buf, last + 1)
         if blank(next_line) or #next_line:match("^%s*") <= #indent then
           break
         end
-        moved[#moved + 1] = next_line:sub(#indent + 1)
         last = last + 1
       end
-      api.nvim_buf_set_lines(buf, row, last + 1, false, {})
-      squeeze_blank(buf, math.min(row, api.nvim_buf_line_count(buf) - 1))
+      for r = first + 1, last do
+        local line = line_at(buf, r)
+        if not blank(line) then
+          line = line:sub(math.min(#indent, #line:match("^%s*")) + 1)
+          -- a task at the first one's level loses its checkbox, nested
+          -- ones are details and stay as they are
+          local own, mark, task_text = line:match(task_pattern)
+          if own == "" then
+            line = mark .. task_text
+          end
+          moved[#moved + 1] = line
+        end
+      end
+      api.nvim_buf_set_lines(buf, first, last + 1, false, {})
+      squeeze_blank(buf, math.min(first, api.nvim_buf_line_count(buf) - 1))
     end
   end
   -- typed in another day's daily note, the idea starts in today's: I write

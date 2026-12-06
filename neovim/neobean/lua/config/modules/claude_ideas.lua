@@ -53,6 +53,10 @@
 --   else can settle it with a newer log entry: Meeting Manager's <leader>mys
 --   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
 --   the idea a livestream block sits in, and the reload clears the tag
+-- - After a run the idea stays open in the Claude mobile and desktop apps
+--   (phone copies), and each turn I have with it there gets a
+--   "- HH:MM (app) <what I typed> → <result>" log entry when it ends, so its
+--   status follows (see "app turns" below)
 
 local M = {}
 
@@ -1847,6 +1851,53 @@ function moves.date_log(buf, sec, day)
   api.nvim_buf_set_lines(buf, row, row, false, insert)
 end
 
+-- A run's entries at the top of the section's Claude log (the log turned
+-- newest first if it isn't yet), under the day line of the day it ended (at)
+function moves.log_entries(idea, entries, at)
+  local sec = idea_section(idea)
+  if not sec then
+    return
+  end
+  newest_first(idea, sec)
+  if #entries == 0 then
+    return
+  end
+  sec = idea_section(idea)
+  if sec.log_row then
+    -- right under the heading and its blank line, no blank line between
+    -- this run and the one below
+    local row, insert = moves.log_top(idea.buf, sec)
+    -- a run on another day than the newest one gets its day line; runs
+    -- without one in another day's daily note ran on that day
+    local today = os.date("%F", at)
+    local day, day_row, any = moves.log_day(idea.buf, sec)
+    local older
+    if not day and any then
+      day = moves.note_date(api.nvim_buf_get_name(idea.buf))
+      older = day and day ~= today and moves.day_line(day) or nil
+    end
+    if day and day ~= today then
+      table.insert(insert, moves.day_line(today))
+    elseif day and day_row == row then
+      -- today's runs go under today's line
+      row = row + 1
+    end
+    vim.list_extend(insert, entries)
+    if older then
+      table.insert(insert, older)
+    end
+    local next_line = line_at(idea.buf, row)
+    if next_line ~= nil and (blank(next_line) == false) and next_line:match("^#") then
+      table.insert(insert, "")
+    end
+    api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
+  else
+    local new = { log_heading, "" }
+    vim.list_extend(new, entries)
+    insert_after_text(idea.buf, sec.body_first, sec.last, new)
+  end
+end
+
 -- Move the prompts that were sent to the Claude log, the newest run at the
 -- top; a follow-up written in the log stays under the entry it answers
 local function log_prompts(idea, summary)
@@ -1901,48 +1952,7 @@ local function log_prompts(idea, summary)
     table.insert(entries, string.format("- %s %s%s", stamp, p.text, i == #body and (" → " .. summary) or ""))
     vim.list_extend(entries, p.extra)
   end
-  local sec = idea_section(idea)
-  if not sec then
-    return
-  end
-  newest_first(idea, sec)
-  if #entries == 0 then
-    return
-  end
-  sec = idea_section(idea)
-  if sec.log_row then
-    -- right under the heading and its blank line, no blank line between
-    -- this run and the one below
-    local row, insert = moves.log_top(idea.buf, sec)
-    -- a run on another day than the newest one gets its day line; runs
-    -- without one in another day's daily note ran on that day
-    local today = os.date("%F", idea.finished)
-    local day, day_row, any = moves.log_day(idea.buf, sec)
-    local older
-    if not day and any then
-      day = moves.note_date(api.nvim_buf_get_name(idea.buf))
-      older = day and day ~= today and moves.day_line(day) or nil
-    end
-    if day and day ~= today then
-      table.insert(insert, moves.day_line(today))
-    elseif day and day_row == row then
-      -- today's runs go under today's line
-      row = row + 1
-    end
-    vim.list_extend(insert, entries)
-    if older then
-      table.insert(insert, older)
-    end
-    local next_line = line_at(idea.buf, row)
-    if next_line ~= nil and (blank(next_line) == false) and next_line:match("^#") then
-      table.insert(insert, "")
-    end
-    api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
-  else
-    local new = { log_heading, "" }
-    vim.list_extend(new, entries)
-    insert_after_text(idea.buf, sec.body_first, sec.last, new)
-  end
+  moves.log_entries(idea, entries, idea.finished)
 end
 
 -- The repo an idea works in (git root of its folder, the folder itself
@@ -2148,6 +2158,7 @@ end
 -- session -> { id = short id `claude stop` takes, or nil while starting,
 --              waiting = callbacks to run once it's stopped }
 local phones = {}
+local app = {} -- app turns, below
 
 local function phone_cmd(args)
   return vim.list_extend({ vim.fn.exepath("claude") }, args)
@@ -2177,6 +2188,8 @@ local function phone_stop(idea, done)
             return vim.defer_fn(settle, 100)
           end
           phones[idea.session] = nil
+          -- what I said in the app before it stopped goes to the log first
+          pcall(app.sync, idea, true)
           for _, cb in ipairs(copy.waiting) do
             cb()
           end
@@ -2238,6 +2251,8 @@ phone_start = function(idea)
         end
       elseif copy.stop then
         phone_stop(idea)
+      else
+        app.watch()
       end
     end)
   end)
@@ -2256,6 +2271,195 @@ local function stray_phone(session)
       return a.id
     end
   end
+end
+
+-- ─── app turns ─────────────────────────────────────────────────────────────
+-- What I tell an idea in the Claude mobile or desktop app (its phone copy)
+-- goes to the same transcript, and Claude updates the note from there, but
+-- only a Neovim run wrote the Claude log, so the log and the idea's status
+-- (◷ pending, <leader>ap, the kitty count) never heard of it. Now each turn
+-- I send from the app gets its log entry once it ends:
+--   - 15:09 (app) The title card is animated? → Sent phone sample ...
+-- The transcript of each idea with a phone copy is read every few seconds
+-- while the copy is up, once more when it stops, and once when Neovim first
+-- sees the idea (a turn while Neovim was closed). What's been read is kept
+-- in app.file (session -> { offset = bytes read, started = a Neovim run
+-- seen, the app prompts before it aren't the idea's }), so nothing is logged
+-- twice; a turn still going is read again from its prompt next time
+app.file = vim.fn.stdpath("state") .. "/claude-ideas-app-sync.json"
+
+function app.records()
+  if not app.state then
+    local ok, data = pcall(function()
+      return vim.json.decode(table.concat(vim.fn.readfile(app.file), "\n"))
+    end)
+    app.state = ok and type(data) == "table" and data or {}
+  end
+  return app.state
+end
+
+-- "2026-12-06T15:53:46.609Z" (UTC) -> os.time()
+function app.utc_time(ts)
+  local y, mo, d, h, mi, s = (ts or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+  if not y then
+    return os.time()
+  end
+  -- os.time reads the fields as local time: add the zone's offset back
+  local t = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = s })
+  return t + os.difftime(t, os.time(os.date("!*t", t)))
+end
+
+-- What I typed in the app, on one line for the log
+function app.prompt(content)
+  local parts = {}
+  if type(content) == "string" then
+    parts = { content }
+  elseif type(content) == "table" then
+    for _, c in ipairs(content) do
+      if type(c) == "table" and c.type == "text" and type(c.text) == "string" then
+        table.insert(parts, c.text)
+      elseif type(c) == "table" and c.type == "image" then
+        table.insert(parts, "(image)")
+      end
+    end
+  end
+  -- a "→" of mine would be read as the start of the result
+  local text = vim.trim((table.concat(parts, " "):gsub("%s+", " "):gsub("→", "->")))
+  if vim.fn.strchars(text) > 400 then
+    text = vim.fn.strcharpart(text, 0, 400) .. "…"
+  end
+  return text ~= "" and text or "(no text)"
+end
+
+-- stopped: the phone copy is going away, a turn it didn't finish is logged
+-- as pending
+function app.sync(idea, stopped)
+  if idea.job or not (idea.buf and api.nvim_buf_is_valid(idea.buf)) or not idea_section(idea) then
+    return
+  end
+  -- not while I type in the note, next time
+  if api.nvim_get_current_buf() == idea.buf and vim.fn.mode():match("^[iR]") then
+    return
+  end
+  local file = vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. idea.session .. ".jsonl", false, true)[1]
+  local stat = file and vim.uv.fs_stat(file)
+  if not stat then
+    return
+  end
+  local records = app.records()
+  local rec = records[idea.session] or { offset = 0 }
+  if stat.size < rec.offset then
+    rec.offset = stat.size -- rewritten: only what comes next
+  end
+  if stat.size == rec.offset then
+    records[idea.session] = rec
+    return
+  end
+  local f = io.open(file, "rb")
+  if not f then
+    return
+  end
+  f:seek("set", rec.offset)
+  local data = f:read("*a") or ""
+  f:close()
+
+  local turns, turn, turn_at = {}, nil, nil
+  local pos = 1
+  local function decode(line)
+    local ok, d = pcall(vim.json.decode, line)
+    return ok and type(d) == "table" and d or nil
+  end
+  while true do
+    local nl = data:find("\n", pos, true)
+    if not nl then
+      break -- a line still being written
+    end
+    local line, start = data:sub(pos, nl - 1), rec.offset + pos - 1
+    pos = nl + 1
+    if line:find('"entrypoint":"sdk-cli"', 1, true) then
+      -- a run of mine: finish logs its prompts
+      rec.started, turn, turn_at = true, nil, nil
+    elseif line:find('"origin":{"kind":"human"}', 1, true) then
+      local d = rec.started and decode(line)
+      if d and d.type == "user" and not d.isMeta then
+        if not turn then
+          turn, turn_at = { prompts = {} }, start
+        end
+        table.insert(turn.prompts, app.prompt((d.message or {}).content))
+      end
+    elseif turn and line:find('"type":"assistant"', 1, true) and line:find('"type":"text"', 1, true) then
+      local d = decode(line)
+      for _, c in ipairs(d and type(d.message) == "table" and d.message.content or {}) do
+        if type(c) == "table" and c.type == "text" and type(c.text) == "string" and vim.trim(c.text) ~= "" then
+          turn.text = c.text
+        end
+      end
+    elseif turn and line:find('"subtype":"turn_duration"', 1, true) then
+      local d = decode(line)
+      turn.at = app.utc_time(d and d.timestamp)
+      table.insert(turns, turn)
+      turn, turn_at = nil, nil
+    end
+  end
+  if turn and stopped then
+    turn.at, turn.summary = os.time(), "Pending: the app turn stopped before it finished"
+    table.insert(turns, turn)
+    turn, turn_at = nil, nil
+  end
+  rec.offset = turn_at or (rec.offset + pos - 1)
+  records[idea.session] = rec
+  pcall(vim.fn.writefile, { vim.json.encode(records) }, app.file)
+  if #turns == 0 then
+    return
+  end
+
+  local summary
+  for _, t in ipairs(turns) do
+    summary = t.summary or summary_of(t.text)
+    local stamp = os.date("%H:%M", t.at)
+    local entries = {}
+    for i, p in ipairs(t.prompts) do
+      table.insert(entries, string.format("- %s (app) %s%s", stamp, p, i == #t.prompts and (" → " .. summary) or ""))
+    end
+    -- oldest first, each one on top: the newest ends up first
+    moves.log_entries(idea, entries, t.at)
+  end
+  idea.finished = turns[#turns].at
+  idea.status = is_pending(summary) and "pending" or "done"
+  idea.pending_why = pending_why(summary)
+  render(idea)
+  publish()
+  refresh_pending()
+  api.nvim_buf_call(idea.buf, function()
+    vim.cmd("silent! update")
+  end)
+end
+
+-- every 5 s while a phone copy is up
+function app.watch()
+  if app.timer then
+    return
+  end
+  app.timer = vim.uv.new_timer()
+  app.timer:start(
+    5000,
+    5000,
+    vim.schedule_wrap(function()
+      if next(phones) == nil then
+        if app.timer then
+          app.timer:stop()
+          app.timer:close()
+          app.timer = nil
+        end
+        return
+      end
+      for session in pairs(phones) do
+        if ideas[session] then
+          pcall(app.sync, ideas[session])
+        end
+      end
+    end)
+  )
 end
 
 dispatch = function(idea, quiet)
@@ -2687,7 +2891,16 @@ local function idea_for(buf, sec)
     idea.title = sec.title
     return idea
   end
+  local new = not idea
   idea = idea or { session = session, inflight = {} }
+  if new then
+    -- what I said to it in the app while this Neovim wasn't watching
+    vim.defer_fn(function()
+      if ideas[session] == idea then
+        pcall(app.sync, idea)
+      end
+    end, 1000)
+  end
   if idea.buf and idea.buf ~= buf then
     clear_inflight(idea)
   end
@@ -2800,10 +3013,9 @@ end
 -- stay out of the folder picker. Checking that they exist means a stat, and
 -- when storage3 is asleep or unreachable the hard automount makes that stat
 -- wait on the network, freezing Neovim for seconds before the picker opens
-local network_roots = { "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }
-
+-- (the list is inside the function: the module is at Lua's limit of 200 locals)
 local function on_network(path)
-  for _, root in ipairs(network_roots) do
+  for _, root in ipairs({ "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }) do
     if path == root or vim.startswith(path, root .. "/") then
       return true
     end
@@ -5437,6 +5649,11 @@ function M.setup()
           end
         end
       end
+      for session in pairs(phones) do
+        if ideas[session] then
+          pcall(app.sync, ideas[session], true)
+        end
+      end
       local stops = {}
       for _, copy in pairs(phones) do
         if copy.id then
@@ -5479,6 +5696,9 @@ M._ideas = ideas
 M._requests = requests
 M._log_prompts = log_prompts
 M._idea_for = idea_for
+M._app_sync = function(idea, stopped)
+  return app.sync(idea, stopped)
+end
 M._conversations = conversations
 M._session_title = session_title
 M._open_sessions = open_sessions

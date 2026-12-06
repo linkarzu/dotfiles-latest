@@ -5,8 +5,9 @@
 # Trigger the brew_udpate event when brew update or upgrade is run from cmdline
 # e.g. via function in .zshrc
 #
-# Right click opens a popup with the outdated packages. Clicking a package
-# upgrades only that one, "Upgrade all" runs brew update && brew upgrade, both in
+# Right click opens a popup with the outdated packages, like the CPU, RAM and
+# Claude popups it stays open until you right click again or click an upgrade
+# row. Clicking a package upgrades only that one, "Upgrade all" runs brew update && brew upgrade, both in
 # a new tab of kitty's home session (plugins/brew_click.sh).
 
 brew=(
@@ -41,7 +42,7 @@ brew_popup_template=(
 sketchybar --add event brew_update \
   --add item brew right \
   --set brew "${brew[@]}" \
-  --subscribe brew brew_update mouse.exited.global \
+  --subscribe brew brew_update \
   \
   --add item brew.popup.template right \
   --set brew.popup.template "${brew_popup_template[@]}"

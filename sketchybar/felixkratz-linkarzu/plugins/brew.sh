@@ -4,12 +4,6 @@
 
 source "$CONFIG_DIR/colors.sh"
 
-# Moving the mouse out of the popup closes it
-if [ "$SENDER" = "mouse.exited.global" ]; then
-  sketchybar --set "$NAME" popup.drawing=off
-  exit 0
-fi
-
 # This script used to run `brew outdated` directly from SketchyBar's plugin
 # shell (`#!/bin/bash`). In that non-interactive SketchyBar environment,
 # Homebrew could find `brew` but crashed inside its Ruby process/cask handling.
@@ -47,7 +41,6 @@ esac
 # "+N more"), then "Upgrade all". Rows are tab separated: kind, name, label.
 MAX_ROWS=15
 CLICK="$CONFIG_DIR/plugins/brew_click.sh"
-CLOSE="sketchybar --set $NAME popup.drawing=off"
 
 popup=()
 if [ "$COUNT" = "!" ]; then
@@ -81,7 +74,8 @@ for ((i = 0; i < ${#popup[@]}; i++)); do
     --set "$row" position="popup.$NAME" drawing=on icon="$name" label="$label")
   case "$kind" in
   header | more)
-    args+=(--set "$row" icon.color="$GREY" click_script="$CLOSE")
+    # Clicking these does nothing, the popup stays open
+    args+=(--set "$row" icon.color="$GREY")
     ;;
   pkg)
     args+=(--set "$row" icon.color="$WHITE" click_script="$CLICK upgrade '$name'")

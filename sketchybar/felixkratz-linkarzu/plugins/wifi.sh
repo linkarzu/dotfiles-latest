@@ -198,7 +198,4 @@ case "$SENDER" in
     fill_slow_rows
   fi
   ;;
-"mouse.exited.global")
-  sketchybar --set $ITEM popup.drawing=off
-  ;;
 esac

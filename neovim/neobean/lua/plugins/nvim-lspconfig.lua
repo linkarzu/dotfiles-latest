@@ -20,6 +20,26 @@ return {
       float = {
         border = "rounded",
       },
+      -- Merged into LazyVim's virtual_text (prefix, spacing, source stay).
+      -- Harper's message is left out on a Claude idea heading in a note and on
+      -- a blank line: a folded idea shows its folder and status on the blank
+      -- line above the next heading, and that heading's Harper text covered
+      -- it. The squiggles still mark the words, <leader>aS still fixes them
+      virtual_text = {
+        format = function(d)
+          if d.source == "Harper" and d.bufnr and vim.api.nvim_buf_is_valid(d.bufnr) then
+            local line = vim.api.nvim_buf_get_lines(d.bufnr, d.lnum, d.lnum + 1, false)[1]
+            if not line or not line:find("%S") then
+              return nil
+            end
+            local ideas = package.loaded["config.modules.claude_ideas"]
+            if ideas and ideas.idea_heading and line:match("^##%s") and ideas.idea_heading(d.bufnr, d.lnum) then
+              return nil
+            end
+          end
+          return d.message
+        end,
+      },
     },
 
     servers = {

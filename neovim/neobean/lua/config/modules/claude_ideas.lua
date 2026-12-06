@@ -2995,6 +2995,20 @@ api.nvim_set_decoration_provider(ns_tags, {
   end,
 })
 
+-- An idea's H2 (it has a folder tag, or the disconnected warning), whose
+-- Harper messages nvim-lspconfig.lua leaves out of the end-of-line text: a
+-- folded idea's status goes on the gap line above the next heading, and that
+-- heading's Harper text landed there too and covered it. Its squiggles stay
+function M.idea_heading(buf, row)
+  for _, m in ipairs(api.nvim_buf_get_extmarks(buf, ns_repo, { row, 0 }, { row, -1 }, {})) do
+    if repo_tags[buf] and repo_tags[buf][m[1]] then
+      return true
+    end
+  end
+  local orphan = api.nvim_create_namespace("claude_ideas_orphan")
+  return #api.nvim_buf_get_extmarks(buf, orphan, { row, 0 }, { row, -1 }, {}) > 0
+end
+
 local function idea_for(buf, sec)
   local session = sec.meta.session
   local idea = ideas[session]

@@ -277,12 +277,19 @@ function M.fix_all(buf)
   if #marks > 0 then
     refresh(buf)
     watch(buf)
+    -- Open the list, but leave the cursor in the file
+    vim.cmd("botright copen")
+    vim.cmd("wincmd p")
   end
   local msg = {}
   if #changed > 0 then
     table.insert(msg, string.format("Harper fixed %d (u undoes all of them)", #changed))
-    vim.list_extend(msg, changed)
-    table.insert(msg, "Review: ]q next, <leader>ax put back, <leader>aX put back + dictionary,")
+    -- The quickfix list has them, unless a fix had more than one edit
+    if #marks < #changed then
+      vim.list_extend(msg, changed)
+    end
+    table.insert(msg, "Review them in the quickfix list: ]q next, <leader>ax put back,")
+    table.insert(msg, "<leader>aX put back + dictionary,")
     table.insert(msg, "<leader>ak keep, <leader>aK end the review")
   end
   if #skipped > 0 then

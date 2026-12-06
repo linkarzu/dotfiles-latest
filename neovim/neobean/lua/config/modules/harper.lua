@@ -314,7 +314,7 @@ local function review_box(items, notes, done)
   local footer = " j/k move · Space skip · a skip + dictionary · Ctrl-s apply · q cancel "
   local title = string.format(" Harper fixes (%d) ", #items)
   local h = math.max(1, math.min(height, vim.o.lines - 6))
-  local win = api.nvim_open_win(buf, true, {
+  local win = require("config.modules.float_keys").open(buf, true, {
     relative = "editor",
     width = width,
     height = h,

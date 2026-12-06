@@ -558,7 +558,7 @@ end
 
 -- A rounded box centered over the whole editor, or with its top at row
 local function open_box(buf, width, height, title, footer, row)
-  box_win = api.nvim_open_win(buf, true, {
+  box_win = require("config.modules.float_keys").open(buf, true, {
     relative = "editor",
     width = width,
     height = math.max(1, math.min(height, vim.o.lines - 6)),
@@ -606,7 +606,7 @@ local function write_answer(title, question, done, cancel_hint)
   local ebuf = api.nvim_create_buf(false, true)
   vim.bo[ebuf].bufhidden = "wipe"
   vim.bo[ebuf].filetype = "markdown"
-  local ewin = api.nvim_open_win(ebuf, true, {
+  local ewin = require("config.modules.float_keys").open(ebuf, true, {
     relative = "editor",
     row = top + qheight + 2,
     col = col,

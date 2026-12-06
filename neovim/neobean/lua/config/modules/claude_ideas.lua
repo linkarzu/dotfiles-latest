@@ -1632,7 +1632,7 @@ local function system_prompt(idea, phone)
   if vim.startswith(idea.title, new_title) then
     naming = "\n- Your heading is a placeholder. Before anything else, rename it with"
       .. " mcp__ideas__rename_section_heading to a short title the user can search for later:"
-      .. " 5 to 10 words, descriptive enough to recognize later, the subject first,"
+      .. " 8 to 14 words, descriptive enough to recognize later, the subject first,"
       .. " the words they would search for, no date, not 'New idea'."
   end
   local text = table.concat({

@@ -236,10 +236,10 @@ shift + alt + ctrl - f11 : yabai -m window --swap west
 shift + alt + ctrl - f12 : yabai -m window --swap south
 shift + alt + ctrl - f13 : yabai -m window --swap north
 shift + alt + ctrl - f16 : yabai -m window --swap east
-shift + alt + ctrl - f17 : yabai -m window --focus west
-shift + alt + ctrl - f18 : yabai -m window --focus south
-shift + alt + ctrl - f19 : yabai -m window --focus north
-shift + alt + cmd - f1 : yabai -m window --focus east
+shift + alt + ctrl - f17 : touch /tmp/yabai_keyboard_focus; yabai -m window --focus west
+shift + alt + ctrl - f18 : touch /tmp/yabai_keyboard_focus; yabai -m window --focus south
+shift + alt + ctrl - f19 : touch /tmp/yabai_keyboard_focus; yabai -m window --focus north
+shift + alt + cmd - f1 : touch /tmp/yabai_keyboard_focus; yabai -m window --focus east
 shift + alt + cmd - f2 : yabai -m window --display next; yabai -m display --focus prev; yabai -m window --focus mouse
 shift + alt + cmd - f3 : yabai -m window --space prev; yabai -m space --focus prev
 shift + alt + cmd - f4 : yabai -m window --space next; yabai -m space --focus next

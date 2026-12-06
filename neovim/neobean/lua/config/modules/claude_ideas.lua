@@ -2816,6 +2816,11 @@ local function draw_tags(win, buf)
       end
     end
   end
+  -- an idea heading that lost its hidden line (saved.heal)
+  for _, m in ipairs(api.nvim_buf_get_extmarks(buf, api.nvim_create_namespace("claude_ideas_orphan"), 0, -1, {})) do
+    items[m[2]] = items[m[2]] or {}
+    items[m[2]].text, items[m[2]].hl = "⚠ disconnected · <leader>aa to reconnect", "ClaudeIdeasError"
+  end
   local count = api.nvim_buf_line_count(buf)
   local on_heading = {}
   api.nvim_win_call(win, function()
@@ -2989,9 +2994,83 @@ local function newest_result(log_lines, newest_first)
   return best and { hh = best.hh, mm = best.mm, summary = vim.trim(best.text:match("→%s*(.*)$") or "") }
 end
 
+-- ─── lost hidden lines ──────────────────────────────────────────────────────
+-- An idea is its hidden line: without it the heading has no folder, status,
+-- pending or kitty count, and nothing says so (2026-12-06 a reload bug deleted
+-- 3, see sent.reanchor). So each idea's hidden line is remembered with its
+-- heading's title (saved.known_file, session -> { title, line }), and an idea
+-- heading that lost it (an H2 with a "### Claude log" and no hidden line) gets
+-- it back when exactly one remembered idea has that title and isn't under
+-- another heading. One it can't match shows "⚠ disconnected" on its heading,
+-- and <leader>aa there reconnects it with the folder and conversation pickers
+saved.known_file = vim.fn.stdpath("state") .. "/claude-ideas-known.json"
+
+function saved.known()
+  if not saved.known_ideas then
+    local ok, data = pcall(function()
+      return vim.json.decode(table.concat(vim.fn.readfile(saved.known_file), "\n"))
+    end)
+    saved.known_ideas = ok and type(data) == "table" and data or {}
+  end
+  return saved.known_ideas
+end
+
+-- true when it wrote a hidden line back
+function saved.heal(buf)
+  local known = saved.known()
+  local secs, here, learned, healed = {}, {}, false, false
+  for _, h in ipairs(headings(buf)) do
+    local sec = h.level == 2 and section(buf, h.row)
+    if sec and not skip_titles[sec.title] then
+      table.insert(secs, sec)
+      local session = sec.meta and sec.meta.session
+      if session then
+        here[session] = true
+        local line = line_at(buf, sec.meta_row)
+        local k = known[session]
+        if not (k and k.title == sec.title and k.line == line) then
+          known[session] = { title = sec.title, line = line }
+          learned = true
+        end
+      end
+    end
+  end
+  local ns = api.nvim_create_namespace("claude_ideas_orphan")
+  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  -- bottom up, so the rows above stay put
+  for i = #secs, 1, -1 do
+    local sec = secs[i]
+    if not (sec.meta and sec.meta.session) and sec.log_row then
+      local match
+      for session, k in pairs(known) do
+        local elsewhere = ideas[session] and ideas[session].buf ~= buf and head_row(ideas[session])
+        if k.title == sec.title and not here[session] and not elsewhere then
+          -- two with this title: can't tell which
+          match = match == nil and session or false
+        end
+      end
+      if match then
+        api.nvim_buf_set_lines(buf, sec.head + 1, sec.head + 1, false, { "", known[match].line })
+        here[match], healed = true, true
+        vim.notify("Reconnected " .. sec.title .. " to its conversation", vim.log.levels.INFO, { title = "Claude" })
+      else
+        api.nvim_buf_set_extmark(buf, ns, sec.head, 0, {})
+      end
+    end
+  end
+  if learned then
+    pcall(vim.fn.writefile, { vim.json.encode(known) }, saved.known_file)
+  end
+  return healed
+end
+
 local function restore_status(buf)
   if not api.nvim_buf_is_valid(buf) then
     return
+  end
+  if saved.heal(buf) then
+    conceal_meta(buf)
+    refresh_pending()
   end
   for _, h in ipairs(headings(buf)) do
     local sec = h.level == 2 and section(buf, h.row)
@@ -3858,7 +3937,9 @@ function M.summon()
     dispatch(idea_for(buf, sec))
     return
   end
-  if #prompt_blocks(buf, sec) == 0 then
+  -- an idea that lost its hidden line (it has a Claude log) can be
+  -- reconnected without a prompt: the pickers, then nothing is sent
+  if #prompt_blocks(buf, sec) == 0 and not sec.log_row then
     vim.notify("Write an @cl; line under this heading first", vim.log.levels.WARN, { title = "Claude" })
     return
   end
@@ -3907,7 +3988,13 @@ function M.summon()
         conceal_meta(buf)
         local fresh = section(buf, row)
         if fresh and fresh.meta then
-          dispatch(idea_for(buf, fresh))
+          if #prompt_blocks(buf, fresh) > 0 then
+            dispatch(idea_for(buf, fresh))
+          else
+            idea_for(buf, fresh)
+            restore_status(buf)
+            vim.notify("Reconnected " .. fresh.title, vim.log.levels.INFO, { title = "Claude" })
+          end
         end
       end)
     end)

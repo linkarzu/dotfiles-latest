@@ -2,11 +2,9 @@
 -- lua/plugins/nvim-lspconfig.lua):
 -- - M.fix_all() applies Harper's first "Replace with" fix to every Harper
 --   diagnostic in the buffer, mapped to <leader>aS in lua/config/keymaps.lua.
---   Each word it changed stays highlighted with the old word at the end of
---   the line, and goes in the quickfix list, so you can review them
--- - M.review_revert(), M.review_keep() and M.review_done() handle the word
---   under the cursor: put the original back (and add it to the dictionary),
---   keep the fix, or end the review
+--   First it opens a box with every fix and its sentence (the old text struck
+--   through in red, the new one in green); you mark the ones to skip, or to
+--   skip and add to the dictionary, and Ctrl-s applies the rest
 -- - M.report() waits for Harper to check an edit and lists what it found on
 --   the changed lines, claude_ideas.lua sends that back to Claude after each
 --   change to the note so Claude fixes its own mistakes
@@ -116,14 +114,6 @@ local function text_of(buf, d)
   return ok and table.concat(t, "\n") or "?"
 end
 
--- Review of what fix_all changed. Each fix is an extmark over the new text,
--- with the old and new text in review[buf][id]. The mark's start stays left
--- of the inserted text and its end moves right with it, so it covers the new
--- text after the edit, and follows later edits
-local review_ns = api.nvim_create_namespace("harper_review")
-local review = {}
-local qf_title = "Harper fixes to review"
-
 -- Byte column of an LSP position in buf
 local function byte_col(buf, pos, encoding)
   local line = api.nvim_buf_get_lines(buf, pos.line, pos.line + 1, false)[1] or ""
@@ -131,79 +121,284 @@ local function byte_col(buf, pos, encoding)
   return ok and math.min(col, #line) or #line
 end
 
-local function mark_text(buf, m)
-  local d = m[4]
-  local ok, t = pcall(api.nvim_buf_get_text, buf, m[2], m[3], d.end_row, d.end_col, {})
-  return ok and table.concat(t, "\n") or nil
-end
+-- ─── review box ─────────────────────────────────────────────────────────────
 
-local function drop(buf, id)
-  pcall(api.nvim_buf_del_extmark, buf, review_ns, id)
-  if review[buf] then
-    review[buf][id] = nil
+local box_ns = api.nvim_create_namespace("harper_fix_box")
+
+local function set_highlights()
+  local function fg(name)
+    return api.nvim_get_hl(0, { name = name, link = false }).fg
   end
+  api.nvim_set_hl(0, "HarperFixOld", { default = true, fg = fg("DiagnosticError"), strikethrough = true })
+  api.nvim_set_hl(0, "HarperFixNew", { default = true, fg = fg("DiagnosticOk"), bold = true })
+  api.nvim_set_hl(0, "HarperFixFix", { default = true, fg = fg("DiagnosticOk") })
+  api.nvim_set_hl(0, "HarperFixSkip", { default = true, fg = fg("DiagnosticError") })
+  api.nvim_set_hl(0, "HarperFixDict", { default = true, fg = fg("DiagnosticWarn") })
 end
 
--- The fixes still under review in buf, in order. A fix whose text isn't what
--- fix_all put there anymore (you edited it, or u undid aS) is dropped
-local function live_marks(buf)
-  local out = {}
-  for _, m in ipairs(api.nvim_buf_get_extmarks(buf, review_ns, 0, -1, { details = true })) do
-    local fix = review[buf] and review[buf][m[1]]
-    if fix and mark_text(buf, m) == fix.new then
-      table.insert(out, { m = m, fix = fix })
-    else
-      drop(buf, m[1])
+-- A markdown line that starts a new block: heading, list item, quote, fence
+local function block_start(line)
+  return line:match("^%s*#")
+    or line:match("^%s*[-*+] ")
+    or line:match("^%s*%d+[.)] ")
+    or line:match("^%s*>")
+    or line:match("^%s*```")
+end
+
+-- The sentence around rows row..end_row of buf, joined on one line, as
+-- { text, s, e } where text[s, e) (0-based) is what the fix replaces.
+-- Wrapped lines of the same paragraph or list item are joined first
+local function sentence(buf, row, col, end_row, end_col)
+  local count = api.nvim_buf_line_count(buf)
+  local function line(r)
+    return api.nvim_buf_get_lines(buf, r, r + 1, false)[1] or ""
+  end
+  local first, last = row, end_row
+  while first > 0 and row - first < 4 and not block_start(line(first)) and vim.trim(line(first - 1)) ~= "" do
+    first = first - 1
+  end
+  while
+    last < count - 1
+    and last - end_row < 4
+    and vim.trim(line(last + 1)) ~= ""
+    and not block_start(line(last + 1))
+  do
+    last = last + 1
+  end
+  local text, s, e = "", 0, 0
+  for r = first, last do
+    local l = line(r)
+    local lead = #(l:match("^%s*"))
+    local piece = vim.trim(l)
+    local base = #text + (text == "" and 0 or 1)
+    text = text == "" and piece or (text .. " " .. piece)
+    if r == row then
+      s = base + math.max(0, col - lead)
+    end
+    if r == end_row then
+      e = base + math.max(0, end_col - lead)
     end
   end
-  return out
-end
-
-local function qf_ours()
-  return vim.fn.getqflist({ title = 0 }).title == qf_title
-end
-
--- Rebuilds the quickfix list from the fixes still under review, and closes
--- it when there are none left
-local function refresh(buf)
-  if not api.nvim_buf_is_valid(buf) then
-    return
-  end
-  local items = {}
-  for _, item in ipairs(live_marks(buf)) do
-    local m = item.m
-    table.insert(items, {
-      bufnr = buf,
-      lnum = m[2] + 1,
-      col = m[3] + 1,
-      end_lnum = m[4].end_row + 1,
-      end_col = m[4].end_col + 1,
-      text = item.fix.old .. " → " .. item.fix.new,
-    })
-  end
-  if #items == 0 then
-    review[buf] = nil
-    if qf_ours() then
-      vim.fn.setqflist({}, "r", { title = qf_title, items = {} })
-      vim.cmd("cclose")
+  -- cut it down to the sentence: from the last . ! ? before the fix to the
+  -- first one after it, at most 140 bytes on each side
+  local from = 0
+  for i = s, 1, -1 do
+    if text:sub(i, i):match("[.!?]") and text:sub(i + 1, i + 1) == " " then
+      from = i + 1
+      break
     end
-    return
   end
-  vim.fn.setqflist({}, qf_ours() and "r" or " ", { title = qf_title, items = items })
+  local to = #text
+  local after = text:find("[.!?] ", e + 1)
+  if after then
+    to = after
+  end
+  local pre, post = "", ""
+  if s - from > 140 then
+    from = text:find(" ", s - 140) or from
+    pre = "… "
+  end
+  if to - e > 140 then
+    to = text:find(" ", e + 140) or to
+    post = " …"
+  end
+  local before_fix = vim.trim(text:sub(from + 1, s))
+  local spaced = text:sub(s, s) == " " and before_fix ~= "" and " " or ""
+  return {
+    before = pre .. before_fix .. spaced,
+    old = text:sub(s + 1, e),
+    after = text:sub(e + 1, to) .. post,
+  }
 end
 
-local function watch(buf)
-  local group = api.nvim_create_augroup("harper_review_" .. buf, { clear = true })
-  api.nvim_create_autocmd("TextChanged", {
-    group = group,
-    buffer = buf,
-    callback = function()
-      if not review[buf] then
-        return true
+-- Wraps text to width, each line starting with indent. spans are
+-- { s, e, hl } over text (0-based, e exclusive); returns the lines and the
+-- highlights as { line, col, end_col, hl } (line 1-based in the result)
+local function wrap_spans(text, width, indent, spans)
+  local lines, hls = {}, {}
+  local cur, map = indent, {}
+  local function flush()
+    table.insert(lines, cur)
+    for _, w in ipairs(map) do
+      for _, sp in ipairs(spans) do
+        local a, b = math.max(w.s, sp[1]), math.min(w.e, sp[2])
+        if a < b then
+          table.insert(hls, { #lines, w.col + (a - w.s), w.col + (b - w.s), sp[3] })
+        end
       end
-      refresh(buf)
+    end
+    cur, map = indent, {}
+  end
+  local pos = 1
+  while pos <= #text do
+    local s, e = text:find("%S+", pos)
+    if not s then
+      break
+    end
+    local word = text:sub(s, e)
+    if #cur + #word + 1 > width and #map > 0 then
+      flush()
+    end
+    if #map > 0 then
+      cur = cur .. " "
+    end
+    table.insert(map, { s = s - 1, e = e, col = #cur })
+    cur = cur .. word
+    pos = e + 1
+  end
+  flush()
+  return lines, hls
+end
+
+local status_label = { fix = "fix  ", skip = "skip ", dict = "skip + dictionary" }
+local status_hl = { fix = "HarperFixFix", skip = "HarperFixSkip", dict = "HarperFixDict" }
+
+-- Opens the box over the editor with every fix in items; each item has
+-- old, new, row, ctx (from sentence) and status "fix". done(items) on Ctrl-s,
+-- done(nil) on q
+local function review_box(items, notes, done)
+  set_highlights()
+  local width = math.min(96, vim.o.columns - 8)
+  local sel, rows = 1, {}
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+
+  local function draw()
+    local lines, hls = {}, {}
+    for i, it in ipairs(items) do
+      local head = string.format(" %s %d. %s ", i == sel and "›" or " ", i, status_label[it.status])
+      local label =
+        string.format("%s → %s", it.old == "" and "(nothing)" or it.old, it.new == "" and "(nothing)" or it.new)
+      table.insert(lines, head .. label .. "   line " .. (it.row + 1))
+      rows[i] = { first = #lines }
+      local n = #lines
+      local col = #head - #status_label[it.status] - 1
+      table.insert(hls, { n, col, col + #vim.trim(status_label[it.status]), status_hl[it.status] })
+      table.insert(hls, { n, #head + #lines[n] - #head - #("   line " .. (it.row + 1)), #lines[n], "Comment" })
+      -- the sentence, the old text struck through in red right before the new
+      -- one in green
+      local c = it.ctx
+      local text = c.before .. c.old
+      local spans = { { #c.before, #text, "HarperFixOld" } }
+      if c.old ~= "" and it.new ~= "" then
+        text = text .. " "
+      end
+      local ns = #text
+      text = text .. it.new
+      table.insert(spans, { ns, #text, "HarperFixNew" })
+      text = text .. c.after
+      local wl, wh = wrap_spans(text, width - 2, "      ", spans)
+      for _, h in ipairs(wh) do
+        h[1] = h[1] + #lines
+        table.insert(hls, h)
+      end
+      vim.list_extend(lines, wl)
+      table.insert(lines, "")
+      rows[i].last = #lines - 1
+    end
+    for _, note in ipairs(notes) do
+      table.insert(lines, " " .. note)
+      table.insert(hls, { #lines, 0, #lines[#lines], "Comment" })
+    end
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    api.nvim_buf_clear_namespace(buf, box_ns, 0, -1)
+    for _, h in ipairs(hls) do
+      api.nvim_buf_set_extmark(buf, box_ns, h[1] - 1, h[2], { end_col = h[3], hl_group = h[4] })
+    end
+    return #lines
+  end
+
+  local height = draw()
+  local footer = " j/k move · Space skip · a skip + dictionary · Ctrl-s apply · q cancel "
+  local title = string.format(" Harper fixes (%d) ", #items)
+  local h = math.max(1, math.min(height, vim.o.lines - 6))
+  local win = api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = h,
+    row = math.max(1, math.floor((vim.o.lines - h) / 2) - 1),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = title,
+    title_pos = "left",
+    footer = footer,
+    footer_pos = "right",
+  })
+  vim.wo[win].wrap = false
+  vim.wo[win].cursorline = false
+
+  local function move(to)
+    sel = math.max(1, math.min(#items, to))
+    draw()
+    -- the last line of the item first, then its first, so all of it shows
+    api.nvim_win_set_cursor(win, { rows[sel].last, 0 })
+    api.nvim_win_set_cursor(win, { rows[sel].first, 0 })
+  end
+  local finished = false
+  local function finish(result)
+    if finished then
+      return
+    end
+    finished = true
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+    done(result)
+  end
+  local function toggle(status)
+    local it = items[sel]
+    it.status = it.status == status and "fix" or status
+    move(sel + 1)
+  end
+  local function map(lhs, fn)
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+  end
+  map("j", function()
+    move(sel + 1)
+  end)
+  map("k", function()
+    move(sel - 1)
+  end)
+  map("<Down>", function()
+    move(sel + 1)
+  end)
+  map("<Up>", function()
+    move(sel - 1)
+  end)
+  map("gg", function()
+    move(1)
+  end)
+  map("G", function()
+    move(#items)
+  end)
+  map(" ", function()
+    toggle("skip")
+  end)
+  map("a", function()
+    toggle("dict")
+  end)
+  map("<C-s>", function()
+    finish(items)
+  end)
+  map("<CR>", function() end)
+  for _, lhs in ipairs({ "q", "<Esc>" }) do
+    map(lhs, function()
+      finish(nil)
+    end)
+  end
+  api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        finish(nil)
+      end)
     end,
   })
+  move(1)
 end
 
 function M.fix_all(buf)
@@ -212,9 +407,10 @@ function M.fix_all(buf)
     vim.notify("Harper isn't attached to this buffer", vim.log.levels.WARN)
     return
   end
-  -- All the fixes are asked for first, against the same text, then applied
-  -- in one go: one undo puts everything back
-  local by_client, taken, changed, skipped, marks = {}, {}, {}, {}, {}
+  -- All the fixes are asked for first, against the same text, then shown in
+  -- the box. Nothing changes until Ctrl-s there, then the ones left on "fix"
+  -- are applied in one go: one undo puts everything back
+  local taken, items, skipped = {}, {}, {}
   for _, item in ipairs(diagnostics(buf)) do
     local all = fixes(item.client, buf, item.d)
     local fix = sure_fix(all)
@@ -237,130 +433,85 @@ function M.fix_all(buf)
       for _, e in ipairs(fix.edits) do
         table.insert(taken, e.range)
       end
-      local list = by_client[item.client.id] or { client = item.client, edits = {} }
-      vim.list_extend(list.edits, fix.edits)
-      by_client[item.client.id] = list
-      local new = #fix.edits == 1 and fix.edits[1].newText or fix.title
-      table.insert(changed, string.format("%d: %s → %s", item.d.lnum + 1, text_of(buf, item.d), new))
-      if #fix.edits == 1 then
-        local r, enc = fix.edits[1].range, item.client.offset_encoding
-        table.insert(marks, {
-          row = r.start.line,
-          col = byte_col(buf, r.start, enc),
-          end_row = r["end"].line,
-          end_col = byte_col(buf, r["end"], enc),
-          new = fix.edits[1].newText,
-        })
-      end
+      -- what the box shows: the span from the first edit to the last one
+      local enc = item.client.offset_encoding
+      local r1, r2 = fix.edits[1].range.start, fix.edits[#fix.edits].range["end"]
+      local row, col = r1.line, byte_col(buf, r1, enc)
+      local end_row, end_col = r2.line, byte_col(buf, r2, enc)
+      local old = table.concat(api.nvim_buf_get_text(buf, row, col, end_row, end_col, {}), "\n")
+      local new = #fix.edits == 1 and fix.edits[1].newText or (fix.title:gsub("^Replace with: ", ""))
+      table.insert(items, {
+        client = item.client,
+        edits = fix.edits,
+        row = row,
+        old = old,
+        new = new,
+        ctx = sentence(buf, row, col, end_row, end_col),
+        status = "fix",
+      })
     end
   end
-  -- Marks go on the old text before the edits, so they end up on the new text
-  vim.api.nvim_set_hl(0, "HarperFixed", { default = true, link = "DiffText" })
-  vim.api.nvim_set_hl(0, "HarperFixedOld", { default = true, link = "Comment" })
-  review[buf] = review[buf] or {}
-  for _, mk in ipairs(marks) do
-    local old = table.concat(api.nvim_buf_get_text(buf, mk.row, mk.col, mk.end_row, mk.end_col, {}), "\n")
-    local id = api.nvim_buf_set_extmark(buf, review_ns, mk.row, mk.col, {
-      end_row = mk.end_row,
-      end_col = mk.end_col,
-      right_gravity = false,
-      end_right_gravity = true,
-      hl_group = "HarperFixed",
-      virt_text = { { "  " .. old .. " → " .. mk.new, "HarperFixedOld" } },
-      virt_text_pos = "eol",
-    })
-    review[buf][id] = { old = old, new = mk.new }
-  end
-  for _, list in pairs(by_client) do
-    vim.lsp.util.apply_text_edits(list.edits, buf, list.client.offset_encoding)
-  end
-  if #marks > 0 then
-    refresh(buf)
-    watch(buf)
-    -- Open the list, but leave the cursor in the file
-    vim.cmd("botright copen")
-    vim.cmd("wincmd p")
-  end
-  local msg = {}
-  if #changed > 0 then
-    table.insert(msg, string.format("Harper fixed %d (u undoes all of them)", #changed))
-    -- The quickfix list has them, unless a fix had more than one edit
-    if #marks < #changed then
-      vim.list_extend(msg, changed)
-    end
-    table.insert(msg, "Review them in the quickfix list: ]q next, <leader>ax put back,")
-    table.insert(msg, "<leader>aX put back + dictionary,")
-    table.insert(msg, "<leader>ak keep, <leader>aK end the review")
-  end
+  local notes = {}
   if #skipped > 0 then
-    table.insert(msg, string.format("No sure fix for %d, left for you:", #skipped))
-    vim.list_extend(msg, skipped)
+    table.insert(notes, string.format("No sure fix for %d, left for you:", #skipped))
+    vim.list_extend(notes, skipped)
   end
-  vim.notify(#msg > 0 and table.concat(msg, "\n") or "Harper: nothing to fix")
-end
-
--- The fix under the cursor, or nil with a message
-local function fix_at_cursor(buf)
-  if not review[buf] then
-    vim.notify("No Harper fixes to review in this buffer", vim.log.levels.WARN)
-    return nil
-  end
-  local row, col = unpack(api.nvim_win_get_cursor(0))
-  row = row - 1
-  for _, item in ipairs(live_marks(buf)) do
-    local m = item.m
-    local after_start = row > m[2] or (row == m[2] and col >= m[3])
-    local before_end = row < m[4].end_row or (row == m[4].end_row and col < m[4].end_col)
-    if after_start and before_end then
-      return item
-    end
-  end
-  vim.notify("No Harper fix under the cursor, ]q goes to the next one", vim.log.levels.WARN)
-  return nil
-end
-
--- Puts the original text back for the fix under the cursor. add_word also
--- adds it to the spellfile, the dictionary Harper reads (userDictPath), and
--- writes the buffer so Harper reads it again, like <leader>msg
-function M.review_revert(add_word)
-  local buf = api.nvim_get_current_buf()
-  local item = fix_at_cursor(buf)
-  if not item then
+  if #items == 0 then
+    vim.notify(#notes > 0 and table.concat(notes, "\n") or "Harper: nothing to fix")
     return
   end
-  local m, old = item.m, item.fix.old
-  if add_word and (old == "" or old:find("%s")) then
-    vim.notify("“" .. old .. "” isn't a single word, put back without adding it", vim.log.levels.WARN)
-    add_word = false
-  end
-  drop(buf, m[1])
-  api.nvim_buf_set_text(buf, m[2], m[3], m[4].end_row, m[4].end_col, vim.split(old, "\n", { plain = true }))
-  api.nvim_win_set_cursor(0, { m[2] + 1, m[3] })
-  if add_word then
-    vim.cmd("silent spellgood " .. vim.fn.fnameescape(old))
-    if api.nvim_buf_get_name(buf) ~= "" then
-      vim.cmd("silent write")
+  local tick = api.nvim_buf_get_changedtick(buf)
+  review_box(items, notes, function(result)
+    if not result then
+      vim.notify("Harper: nothing changed")
+      return
     end
-  end
-  refresh(buf)
-end
-
--- The fix under the cursor is right, stop highlighting it
-function M.review_keep()
-  local buf = api.nvim_get_current_buf()
-  local item = fix_at_cursor(buf)
-  if item then
-    drop(buf, item.m[1])
-    refresh(buf)
-  end
-end
-
--- Ends the review: every fix left is kept
-function M.review_done()
-  local buf = api.nvim_get_current_buf()
-  api.nvim_buf_clear_namespace(buf, review_ns, 0, -1)
-  review[buf] = {}
-  refresh(buf)
+    if not api.nvim_buf_is_valid(buf) or api.nvim_buf_get_changedtick(buf) ~= tick then
+      vim.notify("The file changed while the box was open, run <leader>aS again", vim.log.levels.WARN)
+      return
+    end
+    local by_client, fixed, words, not_words, n_skip = {}, 0, {}, {}, 0
+    for _, it in ipairs(result) do
+      if it.status == "fix" then
+        local list = by_client[it.client.id] or { client = it.client, edits = {} }
+        vim.list_extend(list.edits, it.edits)
+        by_client[it.client.id] = list
+        fixed = fixed + 1
+      else
+        n_skip = n_skip + 1
+        if it.status == "dict" then
+          if it.old == "" or it.old:find("%s") then
+            table.insert(not_words, it.old)
+          else
+            table.insert(words, it.old)
+          end
+        end
+      end
+    end
+    for _, list in pairs(by_client) do
+      vim.lsp.util.apply_text_edits(list.edits, buf, list.client.offset_encoding)
+    end
+    -- the spellfile is the dictionary Harper reads (userDictPath), the write
+    -- makes Harper read it again, like <leader>msg
+    for _, w in ipairs(words) do
+      vim.cmd("silent spellgood " .. vim.fn.fnameescape(w))
+    end
+    if #words > 0 and api.nvim_buf_get_name(buf) ~= "" then
+      api.nvim_buf_call(buf, function()
+        vim.cmd("silent write")
+      end)
+    end
+    local msg =
+      { string.format("Harper fixed %d, skipped %d%s", fixed, n_skip, fixed > 0 and " (u undoes the fixes)" or "") }
+    if #words > 0 then
+      table.insert(msg, "Added to the dictionary: " .. table.concat(words, ", "))
+    end
+    if #not_words > 0 then
+      table.insert(msg, "Not single words, left out of the dictionary: " .. table.concat(not_words, ", "))
+    end
+    vim.list_extend(msg, notes)
+    vim.notify(table.concat(msg, "\n"))
+  end)
 end
 
 -- Waits for Harper to check buf after a change, then calls cb(lines) with

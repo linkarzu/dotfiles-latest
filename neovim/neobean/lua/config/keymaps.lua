@@ -2929,28 +2929,12 @@ vim.keymap.set("n", "<leader>msr", function()
 end, { desc = "[P]Spelling repeat" })
 
 -- Apply Harper's first "Replace with" fix to every Harper diagnostic in the
--- file, it lists what it changed and u undoes all of it.
+-- file. A box shows every fix in its sentence first: Space skips one, a skips
+-- it and adds the word to the dictionary, Ctrl-s applies the rest.
 -- See config/modules/harper.lua
 vim.keymap.set("n", "<leader>aS", function()
   require("config.modules.harper").fix_all()
 end, { desc = "[P]Harper fix all in file" })
-
--- Review what <leader>aS changed: each fixed word is highlighted with the old
--- word at the end of the line, and ]q / [q walk the quickfix list of them.
--- On a fixed word: put the original back, put it back and add it to the
--- dictionary, or keep the fix. <leader>aK keeps every fix left
-vim.keymap.set("n", "<leader>ax", function()
-  require("config.modules.harper").review_revert(false)
-end, { desc = "[P]Harper fix: put the original back" })
-vim.keymap.set("n", "<leader>aX", function()
-  require("config.modules.harper").review_revert(true)
-end, { desc = "[P]Harper fix: put back, add to dictionary" })
-vim.keymap.set("n", "<leader>ak", function()
-  require("config.modules.harper").review_keep()
-end, { desc = "[P]Harper fix: keep it" })
-vim.keymap.set("n", "<leader>aK", function()
-  require("config.modules.harper").review_done()
-end, { desc = "[P]Harper fixes: end the review" })
 
 -- Surround the http:// url that the cursor is currently in with ``
 vim.keymap.set("n", "gsu", function()

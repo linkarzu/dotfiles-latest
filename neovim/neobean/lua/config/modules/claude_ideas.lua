@@ -1681,9 +1681,13 @@ local function system_prompt(idea, phone)
     "- Your H3s in the section run newest first: a new report starts with its ### heading in"
       .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
       .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",
-    '- End your final message (not the note) with one line: "Result: <what you did, at most 12 words>".',
-    '- When the request isn\'t finished (paused, blocked, or waiting on something outside this run), that line'
-      .. ' is "Result: Pending: <what\'s left, at most 12 words>", so its heading shows pending, not done.',
+    '- End every final message (not the note), also each reply in the Claude app, with one line:'
+      .. ' "Result: <what you did, at most 12 words>".',
+    '- When the request isn\'t finished, that line is "Result: Pending: <what\'s left, at most 12 words>",'
+      .. " so its heading shows pending, not done. Not finished means anything is still left to happen:"
+      .. " it is paused or blocked, it waits on something outside this run, work you started is still running"
+      .. " when you reply (a render, a deploy, a background job), or the user still has to wait for a result or"
+      .. " check one before it is done. Done means nothing is left to happen.",
   }, "\n")
   -- the questions in the phone copy go to the app, not to the Neovim popup
   return phone and (text:gsub("mcp__ideas__ask_user", "AskUserQuestion")) or text

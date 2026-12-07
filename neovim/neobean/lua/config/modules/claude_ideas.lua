@@ -1711,6 +1711,78 @@ local function prompt_images(note, lines)
   return out
 end
 
+-- The sections a request links to as context, [[note#Heading]] (what
+-- <leader>aN puts under a new idea's request): a line for the run's prompt
+-- with the file each is in and, when it's an idea, its conversation's
+-- transcript, and the folders Claude needs to read them (--add-dir). The
+-- note with the link's name first; when the heading isn't there (the idea
+-- was archived or moved to another day) any note under the notes root with
+-- that H2. Images (![[...]]) and links to a whole note are left out. In
+-- sent: the module is at Lua's limit of 200 locals
+function sent.links(note, lines)
+  local root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
+  local function lines_from(file)
+    local path = vim.fs.normalize(file)
+    for _, buf in ipairs(api.nvim_list_bufs()) do
+      if api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf)) == path then
+        return lines_of(buf, 0, -1)
+      end
+    end
+    return vim.fn.readfile(file)
+  end
+  local out, seen = {}, {}
+  for _, line in ipairs(lines) do
+    for bang, target in line:gmatch("(!?)%[%[([^%]|]+)") do
+      local stem, title = target:match("^%s*(.-)%s*#%s*(.-)%s*$")
+      local link = "[[" .. target .. "]]"
+      if bang == "" and stem and title ~= "" and not seen[link] then
+        seen[link] = true
+        local files = vim
+          .system({ "rg", "--files-with-matches", "--no-ignore", "--glob", "*.md", "-x", "-F", "## " .. title, root }, {
+            text = true,
+          })
+          :wait().stdout or ""
+        local found = {}
+        for file in files:gmatch("[^\n]+") do
+          local first = vim.fn.fnamemodify(file, ":t:r") == stem
+          table.insert(found, first and 1 or #found + 1, file)
+        end
+        local file, session = found[1], nil
+        if file then
+          local note_text = lines_from(file)
+          for row, text in ipairs(note_text) do
+            if text:match("^##%s+(.-)%s*$") == title then
+              local next_row = row + 1
+              while note_text[next_row] and blank(note_text[next_row]) do
+                next_row = next_row + 1
+              end
+              local meta_text = note_text[next_row] and note_text[next_row]:match(meta_pattern)
+              session = meta_text and parse_meta(meta_text).session
+              break
+            end
+          end
+        end
+        local entry = { dirs = {} }
+        if not file then
+          entry.text = "Linked: " .. link .. " (no note under " .. root .. " has that heading)"
+        elseif vim.fs.normalize(file) == vim.fs.normalize(note) then
+          entry.text = "Linked: " .. link .. " is a section of your note: read_note with whole_note=true"
+        else
+          entry.text = "Linked: " .. link .. " is in " .. file
+          table.insert(entry.dirs, vim.fs.dirname(file))
+        end
+        local path = session and require("config.modules.claude_transcript").path(session)
+        if path then
+          entry.text = entry.text .. ", its conversation's transcript: " .. path
+          table.insert(entry.dirs, vim.fs.dirname(path))
+        end
+        table.insert(out, entry)
+      end
+    end
+  end
+  return out
+end
+
 local function system_prompt(idea, phone)
   local naming = ""
   if vim.startswith(idea.title, new_title) then
@@ -1758,6 +1830,10 @@ local function system_prompt(idea, phone)
       .. " (usually the rest of its bullet group: details, examples, images), go with that request: read them in"
       .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
       .. " listed with a prompt were copied where you can read them: look at them with Read.",
+    "- A [[note#Heading]] wikilink in a request points to another section of the user's notes, usually"
+      .. " another idea, as context for it: read that section first (the run lists where it is). When it"
+      .. " lists the linked idea's conversation transcript (JSONL), search it with grep or jq for what the"
+      .. " section doesn't say; don't read it whole, it can be huge.",
     '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
       .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
     "- Match the Markdown style of the user's note.",
@@ -2723,7 +2799,7 @@ dispatch = function(idea, quiet)
   }
   idea.edits = {} -- this run's file edits, for the pane over its questions
 
-  local listed, with_images = {}, false
+  local listed, with_images, link_dirs = {}, false, {}
   for i, b in ipairs(blocks) do
     local mark = sent.mark(idea.buf, b.first, b.last)
     table.insert(idea.inflight, { mark = mark, text = b.text, follows = b.follows, indent = b.indent })
@@ -2756,6 +2832,13 @@ dispatch = function(idea, quiet)
     if #images > 0 then
       with_images = true
       table.insert(listed, "   Images: " .. table.concat(images, ", "))
+    end
+    -- the sections it links to as context (<leader>aN)
+    for _, link in ipairs(sent.links(idea.note, lines_of(idea.buf, b.first, last + 1))) do
+      table.insert(listed, "   " .. link.text)
+      for _, dir in ipairs(link.dirs) do
+        link_dirs[dir] = true
+      end
     end
   end
   local prompt = "Pending @claude lines in your section (line numbers of the note right now):\n"
@@ -2797,6 +2880,9 @@ dispatch = function(idea, quiet)
   end
   if with_images then
     vim.list_extend(cmd, { "--add-dir", image_dir })
+  end
+  for dir in pairs(link_dirs) do
+    vim.list_extend(cmd, { "--add-dir", dir })
   end
   -- the write lock's hook, with a timeout past its own 3500 s wait: a hook
   -- that times out lets the tool run anyway
@@ -5332,7 +5418,7 @@ function M.new_section(opts)
   -- the request, the others plain "- text" bullets right under it at the
   -- same indent (no checkbox, no blank lines, so they go with the request)
   local moved = {}
-  if opts.keymap then
+  if opts.keymap and not opts.link then
     local task_pattern = "^(%s*)([-*+]%s+)%[.%]%s*(.-)%s*$"
     local first = opts.first or row
     local sel_last = opts.last or row
@@ -5375,6 +5461,13 @@ function M.new_section(opts)
   -- a bullet, the request goes on as more bullets of its group
   local body = { "- @cl; " .. (moved[1] or "") }
   vim.list_extend(body, vim.list_slice(moved, 2))
+  -- <leader>aN: the idea I was in, under the request so it goes with it
+  if opts.link then
+    table.insert(body, "  - Context: " .. opts.link)
+  end
+  -- the cursor on the request's line: the last moved task, or the @cl; line
+  -- itself above the context link
+  local at = opts.link and 1 or #body
   local head = append_to_note(target, vim.list_extend({ "## " .. unique_new_title(target), "" }, body))
   if target ~= buf then
     save_note(buf)
@@ -5382,7 +5475,7 @@ function M.new_section(opts)
     api.nvim_win_set_buf(0, target)
   end
   -- the cursor at the end of the request, a moved task goes on from there
-  api.nvim_win_set_cursor(0, { head + 2 + #body, #body[#body] })
+  api.nvim_win_set_cursor(0, { head + 2 + at, #body[at] })
   -- with the headings folded the new one comes in closed, the cursor typing
   -- into a hidden line under it: open just the folds that hide the cursor
   pcall(vim.cmd, "normal! zv")
@@ -5390,10 +5483,54 @@ function M.new_section(opts)
   -- past the line's last char, so from the snippet (insert mode) it was
   -- pulled back onto the space of "- @cl; ". The text I typed went before
   -- that space and Enter, not at the end of the line, made no bullet
-  api.nvim_win_set_cursor(0, { head + 2 + #body, #body[#body] })
+  api.nvim_win_set_cursor(0, { head + 2 + at, #body[at] })
   if api.nvim_get_mode().mode ~= "i" then
     vim.cmd("startinsert!")
   end
+end
+
+-- <leader>aN: a new idea (like <leader>an) with the H2 the cursor is in
+-- linked under its request as context, "  - Context: [[note#Heading]]", so
+-- the new agent knows what I was working on. From anywhere under the H2: its
+-- text, an H3, its Claude log, or its closed fold. The run lists the linked
+-- section's file and its conversation's transcript (sent.links)
+function M.new_linked()
+  local buf = api.nvim_get_current_buf()
+  local name = api.nvim_buf_get_name(buf)
+  if vim.bo[buf].filetype ~= "markdown" or name == "" then
+    vim.notify("New linked idea only from a markdown note", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local closed = vim.fn.foldclosed(row + 1)
+  if closed ~= -1 then
+    row = closed - 1
+  end
+  -- the nearest H2 above, none when an H1 comes after it
+  local head
+  for _, h in ipairs(headings(buf)) do
+    if h.row > row then
+      break
+    end
+    head = h.level == 2 and h or nil
+  end
+  if not head then
+    vim.notify("Put the cursor under an H2 to link it", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  -- a placeholder heading changes when Claude names it, the link would break
+  if vim.startswith(head.title, new_title) then
+    vim.notify(
+      head.title .. " has no name yet, <leader>aa runs it and Claude names it",
+      vim.log.levels.WARN,
+      { title = "Claude" }
+    )
+    return
+  end
+  M.new_section({
+    keymap = true,
+    link = "[[" .. vim.fn.fnamemodify(name, ":t:r") .. "#" .. head.title .. "]]",
+  })
 end
 
 -- <leader>ar (reply): a "- @cl; " line from normal mode, like o and ;cl,

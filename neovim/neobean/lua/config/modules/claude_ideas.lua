@@ -3002,6 +3002,15 @@ local conceal_meta = (function()
         repo_tags[buf][mark] = c.n .. " " .. c.what .. (c.n == 1 and "" or "s")
       end
     end
+    -- Harper's end-of-line messages again, so nvim-lspconfig.lua's filter
+    -- (none on an idea heading or a blank line) checks each one on the row
+    -- it's on now. It only ran when Harper sent them, and a row that changed
+    -- after that kept its message: 2026-12-07 'Did you mean to spell ar' sat
+    -- on the blank line above the ar heading, over the status of the folded
+    -- idea above it
+    for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf, name = "harper_ls" })) do
+      pcall(vim.diagnostic.show, vim.lsp.diagnostic.get_namespace(client.id), buf)
+    end
   end
 end)()
 

@@ -2177,7 +2177,29 @@ local function finish(idea, code, stderr)
     end
     idea.status = is_pending(summary) and "pending" or "done"
     idea.pending_why = pending_why(summary)
-    log_prompts(idea, summary)
+    -- a compaction during the run goes on its log line ("compacted 968k →
+    -- 9k"), so I can see where a heading's context reset when it starts
+    -- forgetting things. From the transcript's compact_boundary entries
+    -- written since the run started
+    local compacted = {}
+    local path = vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. idea.session .. ".jsonl", false, true)[1]
+    local stat = path and vim.uv.fs_stat(path)
+    local from = math.min(idea.transcript_from or 0, stat and stat.size or 0)
+    local fd = stat and stat.size > from and vim.uv.fs_open(path, "r", 438)
+    if fd then
+      local data = vim.uv.fs_read(fd, stat.size - from, from) or ""
+      vim.uv.fs_close(fd)
+      for line in data:gmatch("[^\n]+") do
+        if line:find('"compact_boundary"', 1, true) then
+          local okj, d = pcall(vim.json.decode, line)
+          local m = okj and type(d) == "table" and d.subtype == "compact_boundary" and d.compactMetadata
+          if type(m) == "table" and tonumber(m.preTokens) and tonumber(m.postTokens) then
+            table.insert(compacted, string.format("%dk → %dk", math.floor(m.preTokens / 1000 + 0.5), math.floor(m.postTokens / 1000 + 0.5)))
+          end
+        end
+      end
+    end
+    log_prompts(idea, #compacted > 0 and (summary .. " (compacted " .. table.concat(compacted, ", ") .. ")") or summary)
     local text = idea.result or "Done"
     if lock then
       text = "⚠ The run ended but the writer lock it took is still held (" .. lock
@@ -2767,6 +2789,11 @@ dispatch = function(idea, quiet)
   env.CLAUDE_IDEAS_HEAD = vim.v.shell_error == 0 and head or ""
 
   idea.started = os.time()
+  -- where this run's part of the transcript starts: finish logs the
+  -- compactions after it
+  local transcript = vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. idea.session .. ".jsonl", false, true)[1]
+  local tstat = transcript and vim.uv.fs_stat(transcript)
+  idea.transcript_from = tstat and tstat.size or 0
   idea.status = "working"
   idea.result, idea.result_error, idea.partial = nil, nil, {}
   local stderr = {}
@@ -3186,7 +3213,9 @@ local function newest_result(log_lines, newest_first)
     end
   end
   close()
-  return best and { hh = best.hh, mm = best.mm, summary = vim.trim(best.text:match("→%s*(.*)$") or "") }
+  -- without the "(compacted 968k → 9k)" finish adds, which isn't the result
+  local summary = best and (best.text:match("→%s*(.*)$") or ""):gsub("%s*%(compacted [^)]*%)%s*$", "")
+  return best and { hh = best.hh, mm = best.mm, summary = vim.trim(summary) }
 end
 
 -- ─── lost hidden lines ──────────────────────────────────────────────────────

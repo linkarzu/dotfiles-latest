@@ -5270,6 +5270,14 @@ function M.prompt_below()
   end
   local count = api.nvim_buf_line_count(buf)
   local row = api.nvim_win_get_cursor(0)[1] - 1
+  -- on a closed fold: zc from inside a heading leaves the cursor on its
+  -- hidden line (only drawn on the fold), so go by the line the fold starts
+  -- on, the heading I see
+  local closed = vim.fn.foldclosed(row + 1)
+  if closed ~= -1 then
+    row = closed - 1
+    api.nvim_win_set_cursor(0, { closed, 0 })
+  end
   local line = line_at(buf, row)
   local sec = section_at_cursor(buf)
   local indent, after, blank_before = 0, row, false

@@ -3709,13 +3709,13 @@ end, { desc = "[P]Unfold all headings level 2 or above" })
 -- HACK: Fold markdown headings in Neovim with a keymap
 -- https://youtu.be/EYczZLNEnIY
 --
--- gk jummps to the markdown heading above and then folds it
+-- gK jumps to the markdown heading above (any level) and then folds it
 -- zi by default toggles folding, but I don't need it lamw25wmal
 vim.keymap.set("n", "zi", function()
   -- Difference between normal and normal!
   -- - `normal` executes the command and respects any mappings that might be defined.
   -- - `normal!` executes the command in a "raw" mode, ignoring any mappings.
-  vim.cmd("normal gk")
+  vim.cmd("normal gK")
   -- This is to fold the line under the cursor
   vim.cmd("normal! za")
   vim.cmd("normal! zz") -- center the cursor line on screen
@@ -3969,24 +3969,33 @@ end, { desc = "[P]Return to position before jumping" })
 -- HACK: Jump between markdown headings in lazyvim
 -- https://youtu.be/9S7Zli9hzTE
 --
-local function jump_to_markdown_heading(direction)
+-- only_h2 stops at H2 headings only, otherwise at every heading H2 or deeper.
+-- When the target sits inside a closed fold, the folds around it open so the
+-- heading shows; a fold that starts at the heading itself stays closed
+local function jump_to_markdown_heading(direction, only_h2)
   local headings = get_markdown_heading_list()
   if not headings then
     return
+  end
+  local function wanted(heading)
+    if only_h2 then
+      return heading.level == 2
+    end
+    return heading.level >= 2
   end
   local cursor_line = vim.fn.line(".")
   local target
   if direction == "previous" then
     for index = #headings, 1, -1 do
       local heading = headings[index]
-      if heading.level >= 2 and heading.line < cursor_line then
+      if wanted(heading) and heading.line < cursor_line then
         target = heading.line
         break
       end
     end
   else
     for _, heading in ipairs(headings) do
-      if heading.level >= 2 and heading.line > cursor_line then
+      if wanted(heading) and heading.line > cursor_line then
         target = heading.line
         break
       end
@@ -3997,45 +4006,47 @@ local function jump_to_markdown_heading(direction)
       vim.cmd("normal! m'")
     end
     vim.api.nvim_win_set_cursor(0, { target, 0 })
+    -- zo opens the outermost closed fold under the cursor, one per call
+    local closed = vim.fn.foldclosed(target)
+    while closed ~= -1 and closed ~= target do
+      vim.cmd("normal! zo")
+      local now = vim.fn.foldclosed(target)
+      if now == closed then
+        break
+      end
+      closed = now
+    end
   end
 end
 
--- Jump to the previous Markdown heading
--- Make sure to follow proper markdown convention, and you have a single H1
--- heading at the very top of the file
--- This will only search for H2 headings and above
--- hardtime.nvim causes issues with this key, you have to unrestrict it in the
--- plugin config
-vim.keymap.set({ "n", "v" }, "gk", function()
-  local ft = vim.bo.filetype
-  if ft == "typst" then
-    vim.cmd("silent! ?^==\\+\\s.*$")
-    -- Clear the search highlight
-    vim.cmd("nohlsearch")
-    return
-  end
-  jump_to_markdown_heading("previous")
-end, { desc = "[P]Go to previous markdown header" })
+-- Typst headings: H2 is "== ", every heading is "=" or more
+local function jump_to_typst_heading(direction, only_h2)
+  local pattern = only_h2 and "^==\\s.*$" or "^==\\+\\s.*$"
+  vim.cmd("silent! " .. (direction == "previous" and "?" or "/") .. pattern)
+  -- Clear the search highlight
+  vim.cmd("nohlsearch")
+end
 
--- HACK: Jump between markdown headings in lazyvim
--- https://youtu.be/9S7Zli9hzTE
---
--- Jump to the next Markdown heading
+local function heading_jump(direction, only_h2)
+  return function()
+    if vim.bo.filetype == "typst" then
+      jump_to_typst_heading(direction, only_h2)
+    else
+      jump_to_markdown_heading(direction, only_h2)
+    end
+  end
+end
+
 -- Make sure to follow proper markdown convention, and you have a single H1
 -- heading at the very top of the file
--- This will only search for H2 headings and above
--- hardtime.nvim causes issues with this key, you have to unrestrict it in the
--- plugin config
-vim.keymap.set({ "n", "v" }, "gj", function()
-  local ft = vim.bo.filetype
-  if ft == "typst" then
-    vim.cmd("silent! /^==\\+\\s.*$")
-    -- Clear the search highlight
-    vim.cmd("nohlsearch")
-    return
-  end
-  jump_to_markdown_heading("next")
-end, { desc = "[P]Go to next markdown header" })
+-- gk and gj only stop at H2 headings, gK and gJ stop at every heading H2 or
+-- deeper (gJ replaces the built-in join without spaces)
+-- hardtime.nvim causes issues with gk and gj, you have to unrestrict them in
+-- the plugin config
+vim.keymap.set({ "n", "v" }, "gk", heading_jump("previous", true), { desc = "[P]Go to previous H2 heading" })
+vim.keymap.set({ "n", "v" }, "gj", heading_jump("next", true), { desc = "[P]Go to next H2 heading" })
+vim.keymap.set({ "n", "v" }, "gK", heading_jump("previous", false), { desc = "[P]Go to previous heading" })
+vim.keymap.set({ "n", "v" }, "gJ", heading_jump("next", false), { desc = "[P]Go to next heading" })
 
 -- Function to delete the current file with confirmation
 local function delete_current_file()

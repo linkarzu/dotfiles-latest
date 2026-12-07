@@ -1455,6 +1455,41 @@ function handlers.rename(idea, params)
   return "Renamed the heading to: ## " .. title
 end
 
+-- Claude's edits to a note (its section, the log at the end of a run) are
+-- written right after: auto-save only saves the note in the window I'm in, on
+-- TextChanged in Normal mode, so while I was in another note or a picker
+-- (<leader>ah) the note stayed [+] with Claude's text in it (2026-12-06).
+-- Not while I'm typing or selecting in that note: auto-save writes it when
+-- I leave Insert or Visual. 300 ms after the last edit, so a burst of edits
+-- runs the formatter once. In saved, the file is at Lua's 200 locals limit
+do
+  local save_timers = {}
+  function saved.claude_edits(buf)
+    if save_timers[buf] then
+      save_timers[buf]:stop()
+    else
+      save_timers[buf] = vim.uv.new_timer()
+    end
+    save_timers[buf]:start(
+      300,
+      0,
+      vim.schedule_wrap(function()
+        save_timers[buf]:close()
+        save_timers[buf] = nil
+        if not (api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified) then
+          return
+        end
+        if buf == api.nvim_get_current_buf() and vim.fn.mode() ~= "n" then
+          return
+        end
+        api.nvim_buf_call(buf, function()
+          vim.cmd("silent! update")
+        end)
+      end)
+    )
+  end
+end
+
 local function on_request(client, line)
   local function respond(result, err)
     if client:is_closing() then
@@ -1496,6 +1531,8 @@ local function on_request(client, line)
       bottom = bottom + 1
     end
     require("config.modules.harper").report(idea.buf, top, #new - bottom - 1, function(lines)
+      -- after Harper read the lines, a save can format them
+      saved.claude_edits(idea.buf)
       if not lines then
         respond(result)
       elseif #lines == 0 then
@@ -2126,6 +2163,10 @@ local function finish(idea, code, stderr)
   if not focused then
     unseen = ok and "done" or "error"
     unseen_title = idea.title
+  end
+  -- the @claude lines it moved to the log
+  if idea.buf and api.nvim_buf_is_valid(idea.buf) then
+    saved.claude_edits(idea.buf)
   end
   render(idea)
   publish()

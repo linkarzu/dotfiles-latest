@@ -1849,7 +1849,10 @@ local function system_prompt(idea, phone)
       .. " so its heading shows pending, not done. Not finished means anything is still left to happen:"
       .. " it is paused or blocked, it waits on something outside this run, work you started is still running"
       .. " when you reply (a render, a deploy, a background job), or the user still has to wait for a result or"
-      .. " check one before it is done. Done means nothing is left to happen.",
+      .. " check one before it is done. The idea's goal counts, not just this step: a project whose end"
+      .. " product isn't out yet stays pending, even when your part is finished (a video still to record,"
+      .. " edit or upload, a draft still to send, a pick the user still has to make), with what's left"
+      .. ' named, like "Result: Pending: you record it, then editing". Done means nothing is left to happen.',
   }, "\n")
   -- the questions in the phone copy go to the app, not to the Neovim popup
   return phone and (text:gsub("mcp__ideas__ask_user", "AskUserQuestion")) or text

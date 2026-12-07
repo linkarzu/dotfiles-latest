@@ -1186,10 +1186,12 @@ local function open_request(req, auto)
   ask(1)
 end
 
+-- With no question waiting it shows Claude's last answer again (M.result),
+-- so I can still reply in the box with r after closing it
 function M.answer()
   acknowledge()
   if #requests == 0 then
-    vim.notify("No Claude questions waiting", vim.log.levels.INFO, { title = "Claude" })
+    M.result()
   elseif #requests == 1 then
     open_request(requests[1])
   else
@@ -1300,11 +1302,35 @@ local function enqueue(item)
   show_next()
 end
 
--- Claude's last answer again, for the idea under the cursor or the newest one
+-- Claude's last answer again, for the idea under the cursor or the newest one.
+-- After a restart Neovim no longer has it, the idea under the cursor gets its
+-- last message from the transcript (the newest one is only from this Neovim)
 function M.result()
   acknowledge()
   local buf = api.nvim_get_current_buf()
   local sec = vim.bo[buf].filetype == "markdown" and section_at_cursor(buf)
+  if sec and sec.meta and sec.meta.session then
+    local idea = M._idea_for(buf, sec)
+    if not idea.last then
+      local transcript = require("config.modules.claude_transcript")
+      local path = transcript.path(idea.session)
+      local state = path and transcript.new(path)
+      if state then
+        transcript.update(state)
+        for i = #state.items, 1, -1 do
+          if state.items[i].kind == "claude" then
+            idea.last = {
+              text = state.items[i].text,
+              at = idea.finished or vim.fn.getftime(path),
+              pending = idea.status == "pending",
+              failed = idea.status == "error",
+            }
+            break
+          end
+        end
+      end
+    end
+  end
   local pick
   for _, idea in pairs(ideas) do
     if idea.last then
@@ -3169,6 +3195,9 @@ local function idea_for(buf, sec)
   end
   return idea
 end
+
+-- M.result is above idea_for, and the module is at Lua's limit of 200 locals
+M._idea_for = idea_for
 
 -- After a restart Neovim no longer knows how each idea's last run ended, so
 -- its status comes from the Claude log: the newest entry with a "→ result"

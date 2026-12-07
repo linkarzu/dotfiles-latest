@@ -2399,7 +2399,7 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   local claude_ideas = require("config.modules.claude_ideas")
   claude_ideas.setup()
   vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Send this idea's @claude lines" })
-  vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Answer waiting question" })
+  vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Answer waiting question, or show the last answer" })
   vim.keymap.set("n", "<leader>al", claude_ideas.conversation, { desc = "[P]Conversation sidebar" })
   vim.keymap.set("n", "<leader>af", claude_ideas.float, { desc = "[P]This idea in a float" })
   vim.keymap.set("n", "<leader>ad", claude_ideas.changes, { desc = "[P]Changes since the last run" })

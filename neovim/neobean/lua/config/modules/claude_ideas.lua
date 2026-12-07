@@ -1722,9 +1722,9 @@ end
 function sent.links(note, lines)
   local root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
   local function lines_from(file)
-    local path = vim.fs.normalize(file)
+    local path = vim.uv.fs_realpath(file)
     for _, buf in ipairs(api.nvim_list_bufs()) do
-      if api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf)) == path then
+      if api.nvim_buf_is_loaded(buf) and vim.uv.fs_realpath(api.nvim_buf_get_name(buf)) == path then
         return lines_of(buf, 0, -1)
       end
     end
@@ -1765,7 +1765,7 @@ function sent.links(note, lines)
         local entry = { dirs = {} }
         if not file then
           entry.text = "Linked: " .. link .. " (no note under " .. root .. " has that heading)"
-        elseif vim.fs.normalize(file) == vim.fs.normalize(note) then
+        elseif vim.uv.fs_realpath(file) == vim.uv.fs_realpath(note) then
           entry.text = "Linked: " .. link .. " is a section of your note: read_note with whole_note=true"
         else
           entry.text = "Linked: " .. link .. " is in " .. file
@@ -4056,6 +4056,66 @@ function moves.leave_link(note, title, target_path)
   moves.insert_after_daily(note, { "## " .. moves.title, "", link })
 end
 
+-- Links to an idea follow it when it moves to another file (archived, back
+-- from the archive, or to today's note): every [[old#Title]] or
+-- [[old#Title|alias]] under the notes root becomes [[new#Title...]], so
+-- markdown-oxide's gd still lands on it (2026-12-07, <leader>aN links ideas
+-- that get archived later). Open notes change in their buffer and are
+-- saved, the others on disk. Runs after the archive index is rebuilt, so the
+-- index keeps what rebuild_index wrote
+function moves.relink(old_path, new_path, title)
+  local old = vim.fn.fnamemodify(old_path, ":t:r")
+  local new = vim.fn.fnamemodify(new_path, ":t:r")
+  if old == new then
+    return
+  end
+  local root = vim.fs.root(new_path, ".git") or vim.fs.dirname(new_path)
+  local needle = "[[" .. old .. "#" .. title
+  local found = vim
+    .system({ "rg", "--files-with-matches", "--no-ignore", "--glob", "*.md", "-F", needle, root }, { text = true })
+    :wait().stdout or ""
+  local pattern = vim.pesc(needle) .. "([%]|])"
+  local replacement = ("[[" .. new .. "#" .. title):gsub("%%", "%%%%") .. "%1"
+  -- the rows that changed, so an open note keeps the marks on its other
+  -- lines (headings, sent prompts)
+  local function rewrite(lines)
+    local changed = {}
+    for i, line in ipairs(lines) do
+      local new_line, n = line:gsub(pattern, replacement)
+      if n > 0 then
+        lines[i] = new_line
+        table.insert(changed, i)
+      end
+    end
+    return #changed > 0 and changed or nil
+  end
+  for file in found:gmatch("[^\n]+") do
+    -- real paths: a buffer's name and rg's can differ by a symlink
+    local path, buf = vim.uv.fs_realpath(file), nil
+    for _, b in ipairs(api.nvim_list_bufs()) do
+      if api.nvim_buf_is_loaded(b) and vim.uv.fs_realpath(api.nvim_buf_get_name(b)) == path then
+        buf = b
+        break
+      end
+    end
+    if buf then
+      local lines = lines_of(buf, 0, -1)
+      local changed = rewrite(lines)
+      if changed then
+        for _, i in ipairs(changed) do
+          api.nvim_buf_set_text(buf, i - 1, 0, i - 1, #line_at(buf, i - 1), { lines[i] })
+        end
+        save_note(buf)
+      end
+    else
+      local lines = vim.fn.readfile(file)
+      if rewrite(lines) then
+        vim.fn.writefile(lines, file)
+      end
+    end
+  end
+end
+
 -- Bookkeeping once an idea is in another day's note: its start date (the
 -- note it left, for ideas from before started=), the day of the runs it
 -- already has, and the link in the note it left (own: that daily note)
@@ -4075,7 +4135,7 @@ end
 local function archive_sections(buf, secs)
   local note = api.nvim_buf_get_name(buf)
   local archive = load_archive(note)
-  local moved, sessions = {}, {}
+  local moved, sessions, titles = {}, {}, {}
   table.sort(secs, function(a, b)
     return a.head > b.head
   end)
@@ -4083,6 +4143,7 @@ local function archive_sections(buf, secs)
   for _, sec in ipairs(secs) do
     table.insert(moved, 1, cut_section(buf, sec))
     table.insert(sessions, sec.meta.session)
+    table.insert(titles, sec.title)
   end
   local lines = {}
   for i, block in ipairs(moved) do
@@ -4095,6 +4156,9 @@ local function archive_sections(buf, secs)
   rebuild_index(buf, archive)
   save_note(archive)
   save_note(buf)
+  for _, title in ipairs(titles) do
+    moves.relink(note, api.nvim_buf_get_name(archive), title)
+  end
   follow(sessions, buf, archive)
 end
 
@@ -4117,6 +4181,7 @@ local function unarchive_section(archive, sec)
   save_note(target)
   save_note(own)
   save_note(archive)
+  moves.relink(path, target_path, sec.title)
   follow({ sec.meta.session }, archive, target)
   if own ~= target then
     conceal_meta(own)
@@ -4174,6 +4239,7 @@ function moves.live_to_today(buf, sec, stay)
   moves.after_move(buf, target, today, session, title)
   save_note(buf)
   save_note(target)
+  moves.relink(api.nvim_buf_get_name(buf), today, title)
   follow({ session }, buf, target)
   local moved = find_section(target, session)
   if not moved then
@@ -5516,6 +5582,17 @@ function M.new_linked()
   end
   if not head then
     vim.notify("Put the cursor under an H2 to link it", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
+  -- in the "## Claude archive" or "## Claude moved" list, the idea the link
+  -- on the cursor's line points to, not the list's own heading
+  if head.title == index_title or head.title == moves.title then
+    local target = line_at(buf, row):match("%[%[([^%]|]+#[^%]|]+)[%]|]")
+    if not target then
+      vim.notify("Put the cursor on a link of " .. head.title, vim.log.levels.WARN, { title = "Claude" })
+      return
+    end
+    M.new_section({ keymap = true, link = "[[" .. target .. "]]" })
     return
   end
   -- a placeholder heading changes when Claude names it, the link would break

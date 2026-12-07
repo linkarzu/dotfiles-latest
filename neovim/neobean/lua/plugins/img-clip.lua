@@ -45,8 +45,11 @@ return {
       -- end,
 
       -- Conditional dir_path based on skitty mode
+      -- A Claude ideas archive file (2026-12-06-Sunday-archive.md) uses its
+      -- daily note's folder (2026-12-06-Sunday-img), it's next to the note,
+      -- so one image folder per day instead of a -archive-img one too
       dir_path = vim.g.neovim_mode == "skitty" and "img" or function()
-        return vim.fn.expand("%:t:r") .. "-img"
+        return vim.fn.expand("%:t:r"):gsub("%-archive$", "") .. "-img"
       end,
 
       -- If you want to get prompted for the filename when pasting an image

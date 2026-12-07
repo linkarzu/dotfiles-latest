@@ -59,8 +59,8 @@
 --   the idea a livestream block sits in, and the reload clears the tag
 -- - A run that died before it finished (Neovim killed, claude failing) shows
 --   ◷ pending too after a reload, from saved.runs_file (see "runs that died")
--- - After a run the idea stays open in the Claude mobile and desktop apps
---   (phone copies), and each turn I have with it there gets a
+-- - The 10 ideas worked on last (archived ones left out) stay open in the
+--   Claude mobile and desktop apps (phone copies, app.keep), and each turn I have with it there gets a
 --   "- HH:MM (app) <what I typed> → <result>" log entry when it ends, so its
 --   status follows (see "app turns" below)
 
@@ -5825,6 +5825,77 @@ local function notes_root()
   return vim.fs.root(dir, ".git") or dir
 end
 
+-- Which ideas stay open in the Claude app. A phone copy lived only as long as
+-- the Neovim that started it, and only a run ending in that Neovim started
+-- one: after a restart no idea showed in the app until it ran again
+-- (2026-12-07). Now the 10 ideas Claude worked on last (their transcript's
+-- time, the order of <leader>ah) keep a copy, archived ones left out, so an
+-- old idea I pick up again moves in and the one untouched longest moves out.
+-- Each copy is a claude process of ~300 MB, and 46 ideas ran in two days, so
+-- not all of them. Checked with the pending count (refresh_pending): on
+-- startup, when a run ends and when a note is written (archiving writes it).
+-- Only in a Neovim with a daily note open, another one (editing code) would
+-- fight it over the copies. Quitting still stops them all: their note tools
+-- talk to this Neovim's socket
+app.keep_max = 10
+
+-- the idea of a scan_ideas item, its note loaded (not listed) when not open
+function app.idea_of(item)
+  local idea = ideas[item.session]
+  if idea and idea.buf and api.nvim_buf_is_valid(idea.buf) and api.nvim_buf_is_loaded(idea.buf) then
+    return idea
+  end
+  local buf = vim.fn.bufadd(item.file)
+  if not api.nvim_buf_is_loaded(buf) then
+    -- an existing swap file doesn't ask here, it loads anyway
+    pcall(vim.fn.bufload, buf)
+  end
+  local sec = api.nvim_buf_is_loaded(buf) and find_section(buf, item.session)
+  return sec and idea_for(buf, sec) or nil
+end
+
+function app.keep(items)
+  local daily = vim.iter(api.nvim_list_bufs()):any(function(buf)
+    return api.nvim_buf_is_loaded(buf) and moves.note_date(api.nvim_buf_get_name(buf)) ~= nil
+  end)
+  if not daily then
+    return
+  end
+  local keep, wanted = {}, {}
+  for _, item in ipairs(items) do -- newest first
+    if #keep == app.keep_max then
+      break
+    end
+    if not item.archived and session_exists(item.session) then
+      table.insert(keep, item)
+      wanted[item.session] = true
+    end
+  end
+  for session in pairs(phones) do
+    if not wanted[session] and ideas[session] and not ideas[session].job then
+      phone_stop(ideas[session])
+    end
+  end
+  local open = open_sessions()
+  for _, item in ipairs(keep) do
+    local idea = not phones[item.session] and app.idea_of(item)
+    if idea and not idea.job and idea.status ~= "stopped" then
+      -- the first time, a copy left by a Neovim that didn't quit cleanly
+      -- (its note tools talk to a socket that's gone) is started again
+      local stray = open[item.session] and not app.strays_checked and stray_phone(item.session)
+      if stray then
+        phones[item.session] = { id = stray, waiting = {} }
+        phone_stop(idea, function()
+          phone_start(idea)
+        end)
+      elseif not open[item.session] then
+        phone_start(idea)
+      end
+    end
+  end
+  app.strays_checked = true
+end
+
 -- Counts the ideas whose last run ended pending (archived ones left out) and
 -- publishes it for the kitty tab. Runs on startup, when a run finishes and
 -- when a note is written (archiving writes too), a moment later so several
@@ -5838,11 +5909,13 @@ refresh_pending = function()
     0,
     vim.schedule_wrap(function()
       local count = 0
-      for _, item in ipairs(scan_ideas(notes_root())) do
+      local items = scan_ideas(notes_root())
+      for _, item in ipairs(items) do
         if item.pending and not item.archived then
           count = count + 1
         end
       end
+      pcall(app.keep, items)
       -- the first count always goes out: kitty keeps the user vars of the
       -- last Neovim that ran in this window
       if count ~= pending_count or not published then

@@ -2599,6 +2599,45 @@ function app.utc_time(ts)
   return t + os.difftime(t, os.time(os.date("!*t", t)))
 end
 
+-- When an idea last did real work (a run, an app turn): the time of the last
+-- user or assistant message in its transcript, for scan_ideas' order. Not the
+-- file's mtime: stopping a phone copy writes a cost-state line to it and
+-- starting one a bridge_status line, so each copy app.keep stopped or started
+-- became the newest idea, 12 ideas took turns in its 10 places, and every
+-- note save stopped and started several claude processes (469 starts and 279
+-- kills on 2026-12-07, Neovim froze while I typed). Transcripts only grow, so
+-- the first time reads the last 256 KB and then only what was added
+app.turns = {} -- path -> { size = bytes read up to the last full line, at }
+function app.last_turn(path, stat)
+  local c = app.turns[path]
+  if c and c.size == stat.size then
+    return c.at
+  end
+  local grown = c and c.size < stat.size
+  local from = grown and c.size or math.max(0, stat.size - 262144)
+  local fd = vim.uv.fs_open(path, "r", 438)
+  local data = fd and vim.uv.fs_read(fd, stat.size - from, from) or ""
+  if fd then
+    vim.uv.fs_close(fd)
+  end
+  -- a line still being written waits for the next read
+  local last_nl = data:match(".*()\n")
+  if not last_nl then
+    return c and c.at or stat.mtime.sec
+  end
+  local at = grown and c.at or nil
+  -- escaped quotes inside a tool result don't match, only the record's own
+  for line in data:sub(1, last_nl):gmatch("[^\n]+") do
+    if line:find('"role":"user"', 1, true) or line:find('"role":"assistant"', 1, true) then
+      local ts = line:match('"timestamp":"(%d+%-%d+%-%d+T[%d:%.]+Z)"')
+      at = ts and app.utc_time(ts) or at
+    end
+  end
+  at = at or stat.mtime.sec
+  app.turns[path] = { size = from + last_nl, at = at }
+  return at
+end
+
 -- What I typed in the app, on one line for the log
 function app.prompt(content)
   local parts = {}
@@ -5878,7 +5917,7 @@ local function scan_ideas(root)
           title = lines[head]:match("^##%s+(.-)%s*$"),
           file = file,
           pos = { head, 0 },
-          at = stat and stat.mtime.sec or 0,
+          at = path and stat and app.last_turn(path, stat) or stat and stat.mtime.sec or 0,
           note = vim.fn.fnamemodify(file, ":t:r"),
           folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
           session = meta.session,
@@ -6066,7 +6105,7 @@ end
 -- the Neovim that started it, and only a run ending in that Neovim started
 -- one: after a restart no idea showed in the app until it ran again
 -- (2026-12-07). Now the 10 ideas Claude worked on last (their transcript's
--- time, the order of <leader>ah) keep a copy, archived ones left out, so an
+-- last message, app.last_turn, the order of <leader>ah) keep a copy, archived ones left out, so an
 -- old idea I pick up again moves in and the one untouched longest moves out.
 -- Each copy is a claude process of ~300 MB, and 46 ideas ran in two days, so
 -- not all of them. Checked with the pending count (refresh_pending): on

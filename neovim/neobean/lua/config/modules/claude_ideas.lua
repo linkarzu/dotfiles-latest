@@ -2424,6 +2424,21 @@ local function phone_cmd(args)
   return vim.list_extend({ vim.fn.exepath("claude") }, args)
 end
 
+-- Network mounts (the storage3 NFS shares under /System/Volumes/Data/mnt)
+-- stay out of the folder picker's zoxide list, and app.keep checks an idea's
+-- network folder without blocking. Checking that they exist means a stat, and
+-- when storage3 is asleep or unreachable the hard automount makes that stat
+-- wait on the network, freezing Neovim for seconds
+-- (the list is inside the function: the module is at Lua's limit of 200 locals)
+local function on_network(path)
+  for _, root in ipairs({ "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }) do
+    if path == root or vim.startswith(path, root .. "/") then
+      return true
+    end
+  end
+  return false
+end
+
 local function phone_stop(idea, done)
   local copy = phones[idea.session]
   if not copy then
@@ -2460,11 +2475,23 @@ local function phone_stop(idea, done)
   end)
 end
 
-phone_start = function(idea)
+phone_start = function(idea, checked)
   if idea.job or phones[idea.session] or not session_exists(idea.session) then
     return
   end
-  if open_sessions()[idea.session] or vim.fn.isdirectory(idea.cwd) == 0 or not start_server() then
+  -- an idea working on storage3 (the blog): its folder is checked in libuv's
+  -- threadpool, so a sleeping storage3 doesn't freeze Neovim at startup.
+  -- Once it answered the mount is awake and the claude --bg below can cd there
+  if not checked and on_network(idea.cwd) then
+    return vim.uv.fs_stat(idea.cwd, function(err, stat)
+      if not err and stat and stat.type == "directory" then
+        vim.schedule(function()
+          phone_start(idea, true)
+        end)
+      end
+    end)
+  end
+  if open_sessions()[idea.session] or (not checked and vim.fn.isdirectory(idea.cwd) == 0) or not start_server() then
     return
   end
   local note_rule = "/" .. idea.note
@@ -3531,24 +3558,17 @@ local function restore_status(buf)
   end
 end
 
--- Network mounts (the storage3 NFS shares under /System/Volumes/Data/mnt)
--- stay out of the folder picker. Checking that they exist means a stat, and
--- when storage3 is asleep or unreachable the hard automount makes that stat
--- wait on the network, freezing Neovim for seconds before the picker opens
--- (the list is inside the function: the module is at Lua's limit of 200 locals)
-local function on_network(path)
-  for _, root in ipairs({ "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }) do
-    if path == root or vim.startswith(path, root .. "/") then
-      return true
-    end
-  end
-  return false
-end
-
 local function folders(note)
   local items = {}
   local notes_root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
   table.insert(items, { label = "This note only", path = notes_root })
+  -- network folders I work in are always listed, without a stat: the blog
+  -- lives on storage3 (the blogpost kitty session and tmux C-o open it there,
+  -- not cd, so zoxide doesn't know it). Picking it while storage3 sleeps
+  -- makes only that run wait (2026-12-07)
+  for _, path in ipairs({ "/System/Volumes/Data/mnt/github_nfs/linkarzu.github.io" }) do
+    table.insert(items, { label = vim.fn.fnamemodify(path, ":t") .. " (nfs)", path = path })
+  end
   local work = require("config.modules.daily_note").read_work_env_path("WORK_MAIN_DIR")
   -- --all: zoxide doesn't stat the folders itself (it would touch the NFS
   -- ones), isdirectory below checks only the ones that are left

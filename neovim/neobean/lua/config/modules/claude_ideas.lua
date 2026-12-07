@@ -5510,7 +5510,15 @@ function M.history(opts)
     confirm = function(picker, item)
       picker:close()
       if item then
-        vim.cmd("edit " .. vim.fn.fnameescape(item.file))
+        -- a note already open goes in the window as it is: :edit on the note
+        -- I'm in reloads it from disk, so with unsaved changes (Claude's
+        -- edits, my own) it asked "Save changes to ...?" (2026-12-06)
+        local buf = vim.fn.bufadd(item.file)
+        if api.nvim_buf_is_loaded(buf) then
+          api.nvim_win_set_buf(0, buf)
+        else
+          vim.cmd("edit " .. vim.fn.fnameescape(item.file))
+        end
         api.nvim_win_set_cursor(0, { item.pos[1], 0 })
         -- my notes open folded, show the heading
         vim.cmd("normal! zvzt")

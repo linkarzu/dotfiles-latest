@@ -57,6 +57,8 @@
 --   else can settle it with a newer log entry: Meeting Manager's <leader>mys
 --   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
 --   the idea a livestream block sits in, and the reload clears the tag
+-- - A run that died before it finished (Neovim killed, claude failing) shows
+--   ◷ pending too after a reload, from saved.runs_file (see "runs that died")
 -- - After a run the idea stays open in the Claude mobile and desktop apps
 --   (phone copies), and each turn I have with it there gets a
 --   "- HH:MM (app) <what I typed> → <result>" log entry when it ends, so its
@@ -2166,6 +2168,10 @@ end
 
 local function finish(idea, code, stderr)
   idea.job = nil
+  -- a run that failed (not one I stopped) has no log entry: it stays in the
+  -- runs file, so after a reload its heading shows pending, not nothing
+  local failed = not idea.stopping and not (code == 0 and not idea.result_error)
+  saved.set_run(idea.session, failed and { started = idea.started, failed = true } or nil)
   -- before log_prompts moves my @claude lines, so that move isn't in it
   saved.save_run_diff(idea)
   idea.finished = os.time()
@@ -2603,6 +2609,7 @@ function app.sync(idea, stopped)
     moves.log_entries(idea, entries, t.at)
   end
   idea.finished = turns[#turns].at
+  saved.set_run(idea.session, nil)
   idea.status = is_pending(summary) and "pending" or "done"
   idea.pending_why = pending_why(summary)
   render(idea)
@@ -2876,6 +2883,7 @@ dispatch = function(idea, quiet)
     return
   end
   idea.job = job
+  saved.set_run(idea.session, { pid = job.pid, started = idea.started })
   render(idea)
   publish()
   if not ticker then
@@ -3326,10 +3334,68 @@ function saved.heal(buf)
   return healed
 end
 
+-- ─── runs that died ─────────────────────────────────────────────────────────
+-- A run that ends without finish logging it (Neovim killed or its kitty
+-- window closed, so VimLeavePre never ran, or claude failing) has no Claude
+-- log entry, and after a reload its heading had no status at all (2026-12-07,
+-- a run waiting for a show to end died at 07:12 with exit 137). So each run
+-- is written down in saved.runs_file when it starts and taken out when it
+-- ends; one that failed stays, marked failed. A run still in the file whose
+-- claude is gone shows ◷ pending after a reload, in <leader>ap and the kitty
+-- count, until the idea's next run ends (its @claude lines are still in the
+-- section, so <leader>aa sends them again)
+saved.runs_file = vim.fn.stdpath("state") .. "/claude-ideas-runs.json"
+
+-- session -> { pid, started, failed }, read fresh: another Neovim writes it too
+function saved.runs()
+  local ok, data = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(saved.runs_file), "\n"))
+  end)
+  return ok and type(data) == "table" and data or {}
+end
+
+function saved.set_run(session, run)
+  local runs = saved.runs()
+  if runs[session] == nil and run == nil then
+    return
+  end
+  runs[session] = run
+  if next(runs) == nil then
+    pcall(vim.uv.fs_unlink, saved.runs_file)
+  else
+    pcall(vim.fn.writefile, { vim.json.encode(runs) }, saved.runs_file)
+  end
+end
+
+-- The run of session that stopped before it finished, nil when its last run
+-- ended or is still going (here or in another Neovim). runs: saved.runs()
+function saved.dead_run(session, runs)
+  local idea = ideas[session]
+  local run = (runs or saved.runs())[session]
+  if (idea and idea.job) or type(run) ~= "table" then
+    return nil
+  end
+  local pid = tonumber(run.pid)
+  if pid and vim.uv.kill(pid, 0) == 0 then
+    -- a pid the system gave to something else isn't the run
+    local comm = vim.fn.system({ "ps", "-p", tostring(pid), "-o", "comm=" })
+    if comm:find("claude", 1, true) then
+      return nil
+    end
+  end
+  return run
+end
+
+-- What's left of a dead run, as a pending idea's reason
+function saved.dead_why(run)
+  return (run.failed and "the run failed" or "the run stopped") .. " before it finished, <leader>aa runs it again"
+end
+
 local function restore_status(buf)
   if not api.nvim_buf_is_valid(buf) then
     return
   end
+  local runs = saved.runs()
   if saved.heal(buf) then
     conceal_meta(buf)
     refresh_pending()
@@ -3346,7 +3412,20 @@ local function restore_status(buf)
     -- something else can add to (Meeting Manager's <leader>mys scheduling a
     -- livestream block in it); stopped, error and running ones keep their status
     local settled = known and not known.job and (known.status == "pending" or known.status == "done")
-    if sec and sec.meta and sec.meta.session and sec.log_row and (settled or not (known and known.status)) then
+    local dead = sec
+      and sec.meta
+      and sec.meta.session
+      and (settled or not (known and known.status))
+      and saved.dead_run(sec.meta.session, runs)
+    if dead then
+      local idea = idea_for(buf, sec)
+      local why = saved.dead_why(dead)
+      if not (idea.status == "pending" and idea.pending_why == why) then
+        idea.status, idea.pending_why = "pending", why
+        idea.finished = tonumber(dead.started) or os.time()
+        render(idea)
+      end
+    elseif sec and sec.meta and sec.meta.session and sec.log_row and (settled or not (known and known.status)) then
       local best = newest_result(lines_of(buf, sec.log_row + 1, sec.last + 1), sec.meta.log == "newest")
       local changed = best
         and not (
@@ -5490,10 +5569,15 @@ end
 -- knows the idea (a run in this session, or the heading tag of a note I
 -- opened), otherwise the newest result in its Claude log, like
 -- restore_status. head is its H2's row in lines (1-based)
-local function pending_left(session, lines, head)
+local function pending_left(session, lines, head, runs)
   local idea = ideas[session]
   if idea and (idea.job or idea.status) then
     return not idea.job and idea.status == "pending" and (idea.pending_why or "") or nil
+  end
+  -- a run that stopped before it finished, see saved.dead_run
+  local dead = saved.dead_run(session, runs)
+  if dead then
+    return saved.dead_why(dead)
   end
   local fence, log = false, nil
   for r = head + 1, #lines do
@@ -5533,6 +5617,7 @@ local function scan_ideas(root)
     }, { text = true })
     :wait()
   local items = {}
+  local runs = saved.runs()
   -- rg only finds the notes, the hidden lines come from note_lines: a note
   -- open with changes not written has its ideas on other rows than on disk
   for file in (result.stdout or ""):gmatch("[^\n]+") do
@@ -5564,7 +5649,7 @@ local function scan_ideas(root)
           started = meta.started ~= moves.note_date(file) and meta.started or nil,
           archived = is_archive(file),
           status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
-          pending = pending_left(meta.session, lines, head),
+          pending = pending_left(meta.session, lines, head, runs),
         })
       end
     end
@@ -6103,6 +6188,8 @@ function M.setup()
                   or "Pending: Neovim quit while it was working"
               )
               save_note(idea.buf)
+              -- the log entry says pending now
+              saved.set_run(idea.session, nil)
             end)
           end
         end

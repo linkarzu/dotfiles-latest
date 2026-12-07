@@ -2839,14 +2839,12 @@ local conceal_meta = (function()
           local cwd = meta.cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
           local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
           local tokens = context_tokens(meta.session)
-          if tokens then
-            folder = folder .. " " .. math.floor(tokens / 1000 + 0.5) .. "k"
-          end
           -- on the H2's render-markdown background (Headline2Bg), the tag's own
           -- group only sets the text color
           -- only an anchor on the heading, draw_tags shows it
           local mark = api.nvim_buf_set_extmark(buf, ns_repo, h - 1, 0, {})
-          repo_tags[buf][mark] = folder
+          -- with its size in its own color (draw_tags)
+          repo_tags[buf][mark] = tokens and { folder, math.floor(tokens / 1000 + 0.5) .. "k" } or folder
         end
       end
     end
@@ -2897,9 +2895,9 @@ local head_tags = {} -- buf -> what's on the headings now, to skip unchanged
 local function draw_tags(win, buf)
   local items = {}
   for _, m in ipairs(api.nvim_buf_get_extmarks(buf, ns_repo, 0, -1, {})) do
-    local folder = repo_tags[buf] and repo_tags[buf][m[1]]
-    if folder then
-      items[m[2]] = { folder = folder }
+    local tag = repo_tags[buf] and repo_tags[buf][m[1]]
+    if tag then
+      items[m[2]] = type(tag) == "table" and { folder = tag[1], tokens = tag[2] } or { folder = tag }
     end
   end
   for _, idea in pairs(ideas) do
@@ -2936,6 +2934,9 @@ local function draw_tags(win, buf)
           local chunks = { { string.rep(" ", indent) } }
           if item.folder then
             table.insert(chunks, { item.folder, "ClaudeIdeasRepo" })
+          end
+          if item.tokens then
+            table.insert(chunks, { " " .. item.tokens, "ClaudeIdeasTokens" })
           end
           if item.text then
             table.insert(chunks, { (item.folder and " · " or "") .. item.text, item.hl })
@@ -2976,7 +2977,11 @@ local function draw_tags(win, buf)
         -- on the H2's render-markdown background (Headline2Bg), the tag's own
         -- group only sets the text color
         pcall(api.nvim_buf_set_extmark, buf, ns_tag_head, h.row, h.indent, {
-          virt_text = { { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
+          virt_text = h.item.tokens and {
+            { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } },
+            { " " .. h.item.tokens, { "Headline2Bg", "ClaudeIdeasTokens" } },
+            { " ", "Headline2Bg" },
+          } or { { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
           virt_text_pos = "inline",
           right_gravity = false,
         })
@@ -5773,6 +5778,8 @@ function M.setup()
     ClaudeIdeasError = "DiagnosticError",
     ClaudeIdeasSent = "Comment",
     ClaudeIdeasRepo = "Comment",
+    -- the conversation's size after the folder: a little brighter than it
+    ClaudeIdeasTokens = "LineNr",
     ClaudeIdeasArchived = "DiagnosticHint",
     ClaudeIdeasYouHead = "Title",
     ClaudeIdeasYou = "Special",

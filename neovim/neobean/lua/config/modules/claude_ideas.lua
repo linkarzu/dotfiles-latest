@@ -31,6 +31,10 @@
 -- - Questions, permission requests and Claude's answer when it finishes open
 --   in a box by themselves (the cursor doesn't move), once I'm in normal mode
 --   and no other box or picker is open. q leaves a question for <leader>aq.
+--   A question still waiting when its run ends (ask_user gave up after 4 h,
+--   overnight) stays: its box says "run ended", and answering it sends the
+--   answer to the idea as a follow-up @cl; line, a new run of the same
+--   conversation. A new run of the idea drops it (Claude asks again there)
 --   When the run changed the note or files, a pane above a question shows
 --   the diff (run_changes): Ctrl-d/Ctrl-u scroll it, Tab goes into it.
 --   The kitty tab shows the same dots as Claude tabs, through the
@@ -1136,14 +1140,29 @@ local function open_request(req, auto)
   local answers = {}
   local function ask(i)
     if i > #questions then
-      req.respond(answers)
       remove_request(req)
+      if not req.expired then
+        req.respond(answers)
+        return
+      end
+      -- its run is gone: the answer goes as a follow-up, the new run sees
+      -- the timed-out question in its transcript, so the header is enough
+      local parts = {}
+      for _, q in ipairs(questions) do
+        if answers[q.question] then
+          table.insert(parts, string.format("%s: %s", q.header or q.question, answers[q.question]))
+        end
+      end
+      reply_to(idea, "my answer to your question that timed out, " .. table.concat(parts, "; "))
       return
     end
     local q = questions[i]
     local title = idea.title
     if #questions > 1 then
       title = string.format("%s (%d/%d)", title, i, #questions)
+    end
+    if req.expired then
+      title = title .. " · run ended, answer starts a new one"
     end
     choose({
       title = title,
@@ -1700,7 +1719,9 @@ local function system_prompt(idea, phone)
         )
       or (
         "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
-        .. " (AskUserQuestion is not available). Ask one question at a time."
+        .. " (AskUserQuestion is not available). Ask one question at a time. If it times out, the question"
+        .. " stays open in Neovim and the user's answer comes as your next run: end with Result: Pending,"
+        .. " no need to ask for a new @cl; line."
       ),
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
@@ -2126,8 +2147,19 @@ local function finish(idea, code, stderr)
   -- another idea of the repo waiting to write goes on now
   release_lock(idea)
   for _, req in ipairs(idea_requests(idea)) do
-    req.respond(nil, "The run ended")
-    remove_request(req)
+    if not req.expired then
+      req.respond(nil, "The run ended")
+    end
+    -- a question the run stopped waiting for (ask_user's 4 h timeout, see
+    -- mcp_config) stays answerable, its answer starts a new run. Not when I
+    -- stopped the run, and permissions go: their tool call is over
+    if req.kind == "ask" and not idea.stopping then
+      req.expired = true
+      render(idea)
+      publish()
+    else
+      remove_request(req)
+    end
   end
   local ok = code == 0 and not idea.result_error
   -- <leader>ai: send the interrupted lines and the new ones right away
@@ -2238,7 +2270,8 @@ local function mcp_config(idea)
         -- ask_user waits for my answer and sends nothing meanwhile: Claude
         -- Code gives up on a silent tool after 30 min, so a question I answer
         -- later the same day still gets through. Past that the run ends
-        -- "Result: Pending" and shows in <leader>ap
+        -- "Result: Pending", shows in <leader>ap and the question stays
+        -- answerable (finish), the answer starting a new run
         timeout = 4 * 3600 * 1000,
       },
     },
@@ -2576,6 +2609,13 @@ dispatch = function(idea, quiet)
   if #blocks == 0 then
     vim.notify("No @claude lines under " .. idea.title, vim.log.levels.WARN, { title = "Claude" })
     return
+  end
+  -- a question left from an ended run: the new run asks again if it still
+  -- needs the answer
+  for _, req in ipairs(idea_requests(idea)) do
+    if req.expired then
+      remove_request(req)
+    end
   end
   local exe = vim.fn.exepath("claude")
   if exe == "" then

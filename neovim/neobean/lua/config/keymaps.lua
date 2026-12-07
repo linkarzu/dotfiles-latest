@@ -3597,6 +3597,28 @@ vim.api.nvim_create_autocmd("BufWipeout", {
   end,
 })
 
+-- Neovim doesn't evaluate foldexpr again for a line typed on in insert mode,
+-- so a line that was blank when it was made keeps a blank line's level: o at
+-- the end of a note gave the new line level 0 (the trailing blank rule), and
+-- it stayed outside the last H2's fold, showing under the folded heading and
+-- pushing the Claude idea's tag and status onto the heading (2026-12-07). The
+-- same for a line typed in the gap before a heading. Leaving insert mode
+-- refreshes the levels, like treesitter folds do, and keeps open and closed
+-- folds as they are (zx would reset them)
+vim.api.nvim_create_autocmd("InsertLeave", {
+  group = folding_group,
+  callback = function(args)
+    if vim.bo[args.buf].filetype ~= "markdown" and vim.bo[args.buf].filetype ~= "typst" then
+      return
+    end
+    for _, win in ipairs(vim.fn.win_findbuf(args.buf)) do
+      if vim.wo[win].foldmethod == "expr" then
+        pcall(vim._foldupdate, win, 0, vim.api.nvim_buf_line_count(args.buf))
+      end
+    end
+  end,
+})
+
 local function ensure_heading_folding()
   -- The snacks picker preview disables folds (see plugins/snacks.lua). A loaded buffer
   -- that was never shown in the target window inherits that foldenable=false when

@@ -719,3 +719,40 @@ vim.api.nvim_create_autocmd("RecordingLeave", {
     macro_notify("Recorded macro @" .. reg .. ", replay it with @" .. reg, vim.log.levels.INFO)
   end,
 })
+
+-- Yank to the iPhone clipboard while the phone is attached (nvim-phone,
+-- scripts/macos/mac/nvim-phone.sh). The phone is a second screen on this same
+-- Neovim, so a yank goes to the Mac's clipboard (pbcopy) only. While more than
+-- one screen is attached, a yank to the system clipboard (y with
+-- clipboard=unnamedplus, "+y, <leader>y, a mouse select) also goes out as
+-- OSC 52 to the screens' terminals: Blink Shell puts it on the iPhone
+-- clipboard (mosh passes it along). The Mac's terminal gets it too, same text
+vim.api.nvim_create_autocmd("TextYankPost", {
+  group = augroup("yank_to_phone"),
+  callback = function()
+    local ev = vim.v.event
+    if ev.operator ~= "y" then
+      return
+    end
+    local to_clipboard = ev.regname == "+"
+      or ev.regname == "*"
+      or (ev.regname == "" and vim.o.clipboard:find("unnamed") ~= nil)
+    if not to_clipboard then
+      return
+    end
+    local ttys = 0
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do
+      if ui.stdout_tty then
+        ttys = ttys + 1
+      end
+    end
+    if ttys < 2 then
+      return
+    end
+    local text = table.concat(ev.regcontents, "\n")
+    if ev.regtype == "V" then
+      text = text .. "\n"
+    end
+    vim.api.nvim_ui_send(string.format("\027]52;c;%s\027\\", vim.base64.encode(text)))
+  end,
+})

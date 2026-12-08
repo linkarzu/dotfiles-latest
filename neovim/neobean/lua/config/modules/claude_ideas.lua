@@ -134,6 +134,13 @@ local function blank(line)
   return line == nil or not line:match("%S")
 end
 
+-- A code fence line (``` or ~~~): @claude lines between two of them are text,
+-- like an example in a report, never a request. On sent: the module is at
+-- Lua's 200 locals
+function sent.fence_line(line)
+  return line ~= nil and (line:match("^%s*```") or line:match("^%s*~~~")) ~= nil
+end
+
 -- Headings of level 1 and 2 outside code fences: { row, level, title }
 local function headings(buf)
   local out, fence = {}, false
@@ -275,7 +282,7 @@ local function divider(line)
 end
 
 local function continues(next_line, need, indent)
-  if blank(next_line) or divider(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
+  if blank(next_line) or divider(next_line) or sent.fence_line(next_line) or next_line:match("^#") or #next_line:match("^%s*") < need then
     return false
   end
   local item_indent = next_line:match("^(%s*)[-*+]%s") or next_line:match("^(%s*)%d+[.)]%s")
@@ -305,9 +312,14 @@ end
 local function prompt_blocks(buf, sec)
   local blocks = {}
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
-  local i = 1
+  local i, fence = 1, false
   while i <= #lines do
-    local text, need, indent = parse_prompt(lines[i])
+    local text, need, indent
+    if sent.fence_line(lines[i]) then
+      fence = not fence
+    elseif not fence then
+      text, need, indent = parse_prompt(lines[i])
+    end
     if text then
       local first, parts = i, { text }
       while i < #lines do
@@ -328,10 +340,15 @@ local function prompt_blocks(buf, sec)
   local top = sec.log_row + 1
   local log = lines_of(buf, top, sec.last + 1)
   local entry, collecting
-  i = 1
+  i, fence = 1, false
   while i <= #log do
     local line = log[i]
-    local text, need, indent = parse_prompt(line)
+    local text, need, indent
+    if sent.fence_line(line) then
+      fence = not fence
+    elseif not fence then
+      text, need, indent = parse_prompt(line)
+    end
     if text and indent > 0 and entry then
       local first, parts = i, { text }
       while i < #log do
@@ -1805,6 +1822,8 @@ local function system_prompt(idea, phone)
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
       .. " Only change your own section: never the hidden '<!-- claude ... -->' line,"
       .. " the '### Claude log', or any @claude line (Neovim moves them to the log when you finish)."
+      .. " Never write an @claude: or @cl; line yourself, not even as an example: show the request's"
+      .. " text without the marker."
       .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading."
       .. naming,
     "- Your work folder is "
@@ -2142,8 +2161,24 @@ local function log_prompts(idea, summary)
       if not line or blank(line) or divider(line) or line:match("^#") or is_prompt(line) or parse_new(line) then
         break
       end
-      table.insert(p.extra, "  " .. line)
-      row = row + 1
+      -- a code block under the request moves whole, up to its closing fence
+      -- (blank lines in it too), so no fence is left alone on either side.
+      -- An @claude line inside a code block is never a request, so a fence
+      -- here always opens one
+      local close = nil
+      if sent.fence_line(line) then
+        close = row + 1
+        while close <= body_last and not sent.fence_line(line_at(idea.buf, close)) do
+          close = close + 1
+        end
+        if close > body_last then
+          break
+        end
+      end
+      for r = row, close or row do
+        table.insert(p.extra, "  " .. line_at(idea.buf, r))
+      end
+      row = (close or row) + 1
     end
     p.last = row - 1
   end

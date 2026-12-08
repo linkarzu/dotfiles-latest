@@ -84,6 +84,13 @@ end, { noremap = true, silent = true })
 -- Quit or exit neovim, easier than to do <leader>qq
 vim.keymap.set({ "n", "v", "i" }, "<M-q>", "<cmd>q!<cr>", { desc = "[P]Quit All" })
 
+-- Detach the screen I press it on, Neovim keeps running: the iPhone attaches
+-- to my notes Neovim with nvim-phone (Blink Shell, mosh), and typing :detach
+-- there takes Esc, the 123 keyboard for the colon and the word. Closing Blink
+-- instead leaves the phone attached (mosh keeps it), so the Mac stays at the
+-- phone's width. <leader>qd was LazyVim's "Don't Save Current Session"
+vim.keymap.set("n", "<leader>qp", "<cmd>detach<cr>", { desc = "[P]Detach this screen (phone)" })
+
 -- -- This, by default configured as <leader>sk but I run it too often lamw25wmal
 -- vim.keymap.set({ "n", "v", "i" }, "<M-k>", "<cmd>Telescope keymaps<cr>", { desc = "[P]Key Maps" })
 

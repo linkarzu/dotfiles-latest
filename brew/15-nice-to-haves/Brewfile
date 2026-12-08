@@ -7,6 +7,8 @@ tap "jesseduffield/lazygit"
 
 brew "expect"
 brew "mtr"
+# mosh-server for Blink Shell on the iPhone (nvim-phone over Tailscale)
+brew "mosh"
 # I use smartmontools to monitor disk health
 brew "smartmontools"
 brew "tcptraceroute"

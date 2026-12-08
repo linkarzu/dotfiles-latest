@@ -6,7 +6,10 @@
 # attached or not, and a dropped connection loses nothing on the Mac.
 #
 #   mosh --server="LANG=en_US.UTF-8 /opt/homebrew/bin/mosh-server" \
-#     linkarzus-macbook-pro -- /Users/linkarzu/.local/bin/nvim-phone
+#     mac -- ~/.local/bin/nvim-phone
+#
+# (mac is the Blink host for the Mac's Tailscale name, so the name stays out
+# of this public repo)
 #
 # Leave with :detach. :q and :qa quit that Neovim for the Mac too. While the
 # phone is attached the Mac's Neovim uses the phone's (smaller) size

@@ -2242,6 +2242,16 @@ local function lock_waiting_for(idea)
   end
   local holder = f:read("*l")
   f:close()
+  -- the holder's heading as it is now: the hook only knows the title its run
+  -- started with, "New idea" before Claude renamed it (2026-12-08)
+  local owner = io.open(idea.lock .. "/owner")
+  if owner then
+    local held = ideas[owner:read("*l") or ""]
+    owner:close()
+    if held and held.title then
+      return held.title
+    end
+  end
   return holder ~= "" and holder or "another idea"
 end
 

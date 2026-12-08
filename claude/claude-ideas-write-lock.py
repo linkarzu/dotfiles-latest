@@ -13,6 +13,11 @@ investigating and asking questions never wait.
   the directory in CLAUDE_IDEAS_LOCK, with an "owner" file naming the session
   and the idea. It stays with that run until the run ends, Neovim removes it
   then (finish in claude_ideas.lua)
+- Only a change inside the repo (CLAUDE_IDEAS_ROOT) counts, see in_repo().
+  An idea of the repo that only writes elsewhere (videos in ~/Documents, its
+  memory, /tmp) never takes the lock: on 2026-12-08 one held it 16 minutes
+  for a `python3 -` heredoc in ~/Documents/youtube while another idea waited
+  to write in the repo
 - A change while another idea holds the lock waits here until it's free.
   While it waits, <lock>.wait/<session> names the holder, so Neovim shows
   "waiting to write after <idea>" on the heading. Once the lock is ours the
@@ -77,18 +82,93 @@ def first_word(segment):
     return words[0] if words else ""
 
 
-def writes(command):
-    if any(re.search(p, command) for p in WRITE_PATTERNS):
+def segments(command):
+    return re.split(r"&&|\|\||[;|\n]", command)
+
+
+def segment_writes(segment):
+    if any(re.search(p, segment) for p in WRITE_PATTERNS):
         return True
-    for segment in re.split(r"&&|\|\||[;|\n]", command):
-        word = first_word(segment)
-        name = os.path.basename(word)
-        if name in WRITE_COMMANDS or SCRIPT.search(word) or word.startswith("./"):
+    word = first_word(segment)
+    name = os.path.basename(word)
+    if name in WRITE_COMMANDS or SCRIPT.search(word) or word.startswith("./"):
+        return True
+    # a script by its path (scripts/thumb, ~/bin/x), not a tool from PATH
+    if "/" in word and not word.startswith(("/usr/", "/bin/", "/opt/homebrew/bin/")):
+        return True
+    return ">" in HARMLESS_REDIRECTS.sub("", segment)
+
+
+def writes(command):
+    return any(segment_writes(s) for s in segments(command))
+
+
+INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node", "deno", "lua", "ruby", "perl", "osascript"}
+
+
+def resolve(path, cur):
+    path = os.path.expanduser(path.strip("'\""))
+    return os.path.realpath(os.path.join(cur, path))
+
+
+def inside(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def program_words(segment):
+    """The words naming what a segment runs (the command, an interpreter's
+    script): a repo script that writes in ~/Documents doesn't write the repo"""
+    words = segment.strip().lstrip("({!").split()
+    while words and (re.match(r"^\w+=", words[0]) or words[0] in WRAPPERS or words[0].startswith("-")):
+        words.pop(0)
+    if not words:
+        return []
+    found = [words[0]]
+    if os.path.basename(words[0]) in INTERPRETERS:
+        for word in words[1:]:
+            if not word.startswith("-"):
+                found.append(word)
+                break
+    return found
+
+
+def in_repo(event):
+    """Whether this call can change a file inside the repo. Leans to yes: a
+    miss lets two ideas write the repo at once, a false yes only waits"""
+    if not ROOT:
+        return True
+    root = os.path.realpath(os.path.expanduser(ROOT))
+    cwd = event.get("cwd") or root
+    tool_input = event.get("tool_input") or {}
+    if event.get("tool_name") != "Bash":
+        path = tool_input.get("file_path") or tool_input.get("notebook_path")
+        return not path or inside(resolve(path, cwd), root)
+    command = tool_input.get("command", "")
+    # each write runs in the folder of the last cd before it
+    cur = cwd
+    for segment in segments(command):
+        words = segment.strip().lstrip("({!").split()
+        if words and words[0] in ("cd", "pushd"):
+            target = next((w for w in words[1:] if not w.startswith("-")), "~")
+            # a folder in a variable could be the repo
+            cur = root if re.search(r"[$`]", target) else resolve(target, cur)
+            continue
+        if segment_writes(segment) and inside(os.path.realpath(cur), root):
             return True
-        # a script by its path (scripts/thumb, ~/bin/x), not a tool from PATH
-        if "/" in word and not word.startswith(("/usr/", "/bin/", "/opt/homebrew/bin/")):
-            return True
-    return ">" in HARMLESS_REDIRECTS.sub("", command)
+    # or it names a path in the repo, as an argument, a redirect or inside a
+    # heredoc (git -C <repo> commit, cp x <repo>/y, open('<repo>/x', 'w'))
+    text = command
+    for segment in segments(command):
+        for word in program_words(segment):
+            if inside(resolve(word, cwd), root):
+                text = text.replace(word, " ", 1)
+    home = os.path.expanduser("~")
+    forms = set()
+    for form in (root, os.path.expanduser(ROOT).rstrip("/")):
+        forms.add(form)
+        if form.startswith(home + "/"):
+            forms |= {"~" + form[len(home):], "$HOME" + form[len(home):]}
+    return any(form in text for form in forms)
 
 
 def owner():
@@ -159,6 +239,8 @@ def main():
         if not writes((event.get("tool_input") or {}).get("command", "")):
             return 0
     elif tool not in FILE_TOOLS:
+        return 0
+    if not in_repo(event):
         return 0
 
     wait_file = None

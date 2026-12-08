@@ -57,8 +57,9 @@
 --   else can settle it with a newer log entry: Meeting Manager's <leader>mys
 --   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
 --   the idea a livestream block sits in, and the reload clears the tag
--- - A run that died before it finished (Neovim killed, claude failing) shows
---   ◷ pending too after a reload, from saved.runs_file (see "runs that died")
+-- - A run that died before it finished (Neovim killed, claude failing) or
+--   that I stopped shows ◷ pending too after a reload, from saved.runs_file
+--   (see "runs that died"), and <leader>ap lists it, to resume it later
 -- - The 10 ideas worked on last (archived ones left out) stay open in the
 --   Claude mobile and desktop apps (phone copies, app.keep), and each turn I have with it there gets a
 --   "- HH:MM (app) <what I typed> → <result>" log entry when it ends, so its
@@ -2282,10 +2283,17 @@ end
 
 local function finish(idea, code, stderr)
   idea.job = nil
-  -- a run that failed (not one I stopped) has no log entry: it stays in the
-  -- runs file, so after a reload its heading shows pending, not nothing
+  -- a run that failed or that I stopped has no log entry: it stays in the
+  -- runs file, so after a reload its heading shows pending, not nothing, and
+  -- <leader>ap lists it until I run it again or archive it (stopped ones were
+  -- missing from it, 2026-12-08)
   local failed = not idea.stopping and not (code == 0 and not idea.result_error)
-  saved.set_run(idea.session, failed and { started = idea.started, failed = true } or nil)
+  saved.set_run(
+    idea.session,
+    (failed and { started = idea.started, failed = true })
+      or (idea.stopping and { started = idea.started, stopped = true })
+      or nil
+  )
   -- before log_prompts moves my @claude lines, so that move isn't in it
   saved.save_run_diff(idea)
   idea.finished = os.time()
@@ -3580,6 +3588,9 @@ end
 
 -- What's left of a dead run, as a pending idea's reason
 function saved.dead_why(run)
+  if run.stopped then
+    return "you stopped the run, <leader>aa runs it again"
+  end
   return (run.failed and "the run failed" or "the run stopped") .. " before it finished, <leader>aa runs it again"
 end
 
@@ -5885,7 +5896,14 @@ end
 local function pending_left(session, lines, head, runs)
   local idea = ideas[session]
   if idea and (idea.job or idea.status) then
-    return not idea.job and idea.status == "pending" and (idea.pending_why or "") or nil
+    if idea.job then
+      return nil
+    end
+    -- one I stopped (■ stopped) waits for me to run it again, like a dead run
+    if idea.status == "stopped" then
+      return saved.dead_why({ stopped = true })
+    end
+    return idea.status == "pending" and (idea.pending_why or "") or nil
   end
   -- a run that stopped before it finished, see saved.dead_run
   local dead = saved.dead_run(session, runs)

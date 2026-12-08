@@ -57,6 +57,9 @@
 --   else can settle it with a newer log entry: Meeting Manager's <leader>mys
 --   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
 --   the idea a livestream block sits in, and the reload clears the tag
+-- - @cl; lines not sent yet count as pending too: <leader>ap lists their H2
+--   with "✎ 2 not sent" (one row per idea, Enter on the first one), and
+--   they count in the warning and the kitty tab (sent.waiting)
 -- - A run that died before it finished (Neovim killed, claude failing) or
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
@@ -505,10 +508,12 @@ end
 -- (kitty/scripts/kitty-opencode-sessions.sh lists it as a CL row), with
 -- claude_ideas_title naming the idea that needs me, finished or is working.
 -- SketchyBar is told right away, as the Claude Code hook does.
--- claude_ideas_pending is how many ideas in my notes ended "Pending:"
+-- claude_ideas_pending is how many ideas in my notes ended "Pending:" or
+-- have lines not sent yet
 -- (refresh_pending), tab_bar.py draws it in yellow on this tab
 local published
--- ideas whose last run ended pending, in every note, set by refresh_pending
+-- ideas that wait on me (ended pending or have lines not sent yet), in
+-- every note, set by refresh_pending
 local pending_count = 0
 local refresh_pending
 local function publish()
@@ -5473,40 +5478,6 @@ function M.prompt_below()
   vim.cmd("startinsert!")
 end
 
--- <leader>at: every @cl;, @claude: and @newcl; line not sent yet in the
--- notes under the cwd, newest files first, like <leader>tt for tasks. Sent
--- ones move to a Claude log without their marker, so they never show
-function M.pending()
-  local mtimes = {}
-  Snacks.picker.grep({
-    prompt = " ",
-    search = [[^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[.\]\s+)?(?:@cl;|@claude:|@newcl;)]],
-    regex = true,
-    live = false,
-    dirs = { vim.fn.getcwd() },
-    glob = "*.md",
-    args = { "--no-ignore" },
-    sort = { fields = { "mtime:desc", "file", "lnum" } },
-    finder = "grep",
-    format = "file",
-    transform = function(item)
-      local path = type(item.cwd) == "string" and (item.cwd .. "/" .. item.file) or item.file
-      if type(path) == "string" and not mtimes[path] then
-        local stat = vim.uv.fs_stat(path)
-        mtimes[path] = stat and stat.mtime.sec or 0
-      end
-      item.mtime = mtimes[path]
-      -- top to bottom within a file
-      item.lnum = item.pos and item.pos[1] or 0
-      return item
-    end,
-    matcher = { sort_empty = true },
-    show_empty = true,
-    supports_live = false,
-    layout = "ivy_split",
-  })
-end
-
 -- What a prompt covers, shown in the completion menu for ;cl and ;newcl
 local prompt_reach = {
   "@cl; <request>",
@@ -5580,7 +5551,12 @@ end
 
 -- Every idea in the notes under root (their hidden "<!-- claude
 -- session=... -->" lines), the one Claude worked on last first (its
--- transcript's time, the note's when it has none)
+-- transcript's time, the note's when it has none). unsent counts its @cl;,
+-- @claude: and @newcl; lines not sent yet (unsent_row the first one), a
+-- line a running idea already got (⇢ sent) left out. An H2 with unsent lines
+-- and no run yet (a fresh "New idea", an @newcl; under Daily Note) comes as
+-- an item too, with fresh = true and no session: unsent lines count as
+-- pending (<leader>ap, the kitty count, the warning on today's note)
 local function scan_ideas(root)
   local result = vim
     .system({
@@ -5589,7 +5565,10 @@ local function scan_ideas(root)
       "--no-ignore",
       "--glob",
       "*.md",
+      "-e",
       "<!-- claude .*-->",
+      "-e",
+      "@cl;|@claude:|@newcl;",
       root,
     }, { text = true })
     :wait()
@@ -5599,6 +5578,22 @@ local function scan_ideas(root)
   -- open with changes not written has its ideas on other rows than on disk
   for file in (result.stdout or ""):gmatch("[^\n]+") do
     local lines = note_lines(file)
+    -- the unsent lines of each H2 (its row, 0 above the first H2), outside
+    -- code fences
+    local unsent, fence, h2 = {}, false, 0
+    for row, text in ipairs(lines) do
+      if sent.fence_line(text) then
+        fence = not fence
+      elseif not fence then
+        if text:match("^##%s") then
+          h2 = row
+        elseif is_prompt(text) or parse_new(text) then
+          unsent[h2] = unsent[h2] or {}
+          table.insert(unsent[h2], row)
+        end
+      end
+    end
+    local stat_file = vim.uv.fs_stat(file)
     for row, text in ipairs(lines) do
       local meta_text = text:match("<!%-%- claude (.-) %-%->")
       local meta = meta_text and parse_meta(meta_text)
@@ -5614,6 +5609,14 @@ local function scan_ideas(root)
         local path = transcript.path(meta.session)
         local stat = vim.uv.fs_stat(path or file)
         local idea = ideas[meta.session]
+        -- the lines a running idea got stay in the note until it ends
+        local busy = idea and idea.job and vim.fs.normalize(api.nvim_buf_get_name(idea.buf)) == vim.fs.normalize(file)
+            and inflight_starts(idea)
+          or {}
+        local rows = vim.tbl_filter(function(r)
+          return not busy[r - 1]
+        end, unsent[head] or {})
+        unsent[head] = nil
         table.insert(items, {
           title = lines[head]:match("^##%s+(.-)%s*$"),
           file = file,
@@ -5627,8 +5630,24 @@ local function scan_ideas(root)
           archived = is_archive(file),
           status = idea and (idea.job or #idea_requests(idea) > 0) and idea_status(idea) or nil,
           pending = pending_left(meta.session, lines, head, runs),
+          unsent = #rows,
+          unsent_row = rows[1],
         })
       end
+    end
+    -- H2s with unsent lines and no run yet
+    for head, rows in pairs(unsent) do
+      table.insert(items, {
+        title = head > 0 and lines[head]:match("^##%s+(.-)%s*$") or vim.fn.fnamemodify(file, ":t:r"),
+        file = file,
+        pos = { math.max(head, 1), 0 },
+        at = stat_file and stat_file.mtime.sec or 0,
+        note = vim.fn.fnamemodify(file, ":t:r"),
+        archived = is_archive(file),
+        fresh = true,
+        unsent = #rows,
+        unsent_row = rows[1],
+      })
     end
   end
   table.sort(items, function(a, b)
@@ -5637,18 +5656,26 @@ local function scan_ideas(root)
   return items
 end
 
+-- An idea that waits on me: its last run ended pending, or it has lines
+-- not sent yet. Archived ones don't count
+function sent.waiting(item)
+  return (item.pending or item.unsent > 0) and not item.archived
+end
+
 -- <leader>ah: every idea in the notes under the cwd, pending prompts or not,
 -- to jump back into an idea from another day. Ideas whose last run ended
--- pending say so, with what's left. <leader>ap (opts.pending) lists only
--- those, leaving out the archived ones
+-- pending say so, with what's left, and ones with lines not sent yet how
+-- many. <leader>ap (opts.pending) lists only those that wait on me
+-- (sent.waiting), with the H2s whose lines never went out yet, one row each.
+-- It took over <leader>at, which listed every unsent line on its own row
 function M.history(opts)
   opts = opts or {}
-  local items = scan_ideas(vim.fn.getcwd())
-  if opts.pending then
-    items = vim.tbl_filter(function(item)
-      return item.pending and not item.archived
-    end, items)
-  end
+  local items = vim.tbl_filter(function(item)
+    if opts.pending then
+      return sent.waiting(item)
+    end
+    return not item.fresh
+  end, scan_ideas(vim.fn.getcwd()))
   if #items == 0 then
     vim.notify(
       (opts.pending and "No pending Claude ideas" or "No Claude ideas") .. " in the notes under " .. vim.fn.getcwd(),
@@ -5658,7 +5685,7 @@ function M.history(opts)
     return
   end
   for _, item in ipairs(items) do
-    local words = { item.title, item.note, item.folder }
+    local words = { item.title, item.note, item.folder or "" }
     if item.archived then
       table.insert(words, "archived")
     end
@@ -5667,6 +5694,9 @@ function M.history(opts)
     end
     if item.pending then
       table.insert(words, "pending " .. item.pending)
+    end
+    if item.unsent > 0 then
+      table.insert(words, "not sent")
     end
     item.text = table.concat(words, " ")
   end
@@ -5678,7 +5708,7 @@ function M.history(opts)
         { os.date("%m-%d %H:%M", item.at), "Comment" },
         { "  " },
         { item.title, "Title" },
-        { "  ·  " .. item.note .. "  ·  " .. item.folder, "Comment" },
+        { "  ·  " .. item.note .. (item.folder and "  ·  " .. item.folder or ""), "Comment" },
       }
       if item.started then
         table.insert(ret, { "  ·  started " .. item.started, "Comment" })
@@ -5694,6 +5724,9 @@ function M.history(opts)
           { "  ◷ pending" .. (item.pending ~= "" and " · " .. item.pending or ""), "ClaudeIdeasPending" }
         )
       end
+      if item.unsent > 0 then
+        table.insert(ret, { "  ✎ " .. item.unsent .. " not sent", "ClaudeIdeasPending" })
+      end
       return ret
     end,
     -- <c-u> puts an archived idea back in its daily note and opens it there
@@ -5702,8 +5735,8 @@ function M.history(opts)
         if not item then
           return
         end
-        if not item.archived then
-          vim.notify(item.title .. " isn't archived", vim.log.levels.INFO, { title = "Claude" })
+        if not item.archived or not item.session then
+          vim.notify(item.title .. " isn't an archived idea", vim.log.levels.INFO, { title = "Claude" })
           return
         end
         picker:close()
@@ -5737,9 +5770,15 @@ function M.history(opts)
         else
           vim.cmd("edit " .. vim.fn.fnameescape(item.file))
         end
+        -- the heading at the top, the cursor on its first line not sent yet
+        -- (<leader>ap goes there to send it), on the heading when none
         api.nvim_win_set_cursor(0, { item.pos[1], 0 })
         -- my notes open folded, show the heading
         vim.cmd("normal! zvzt")
+        if opts.pending and item.unsent_row then
+          api.nvim_win_set_cursor(0, { item.unsent_row, 0 })
+          vim.cmd("normal! zv")
+        end
       end
     end,
   })
@@ -5761,9 +5800,10 @@ local function today_root(buf)
 end
 
 -- Opening today's daily note warns me when ideas in other notes ended
--- pending, once a day: their ◷ tag only shows in their own note, so an idea
--- waiting on me since yesterday would stay out of sight. Archived ones
--- don't count, <leader>au on an idea I no longer need silences it
+-- pending or have lines not sent yet (sent.waiting), once a day: their ◷ tag
+-- only shows in their own note, so an idea waiting on me since yesterday
+-- would stay out of sight. Archived ones don't count, <leader>au on an idea
+-- I no longer need silences it
 local warned = {}
 local function warn_pending(buf)
   if not api.nvim_buf_is_valid(buf) then
@@ -5776,7 +5816,7 @@ local function warn_pending(buf)
   end
   warned[path] = true
   local list = vim.tbl_filter(function(item)
-    return item.pending and not item.archived and vim.fs.normalize(item.file) ~= path
+    return sent.waiting(item) and vim.fs.normalize(item.file) ~= path
   end, scan_ideas(root))
   if #list == 0 then
     return
@@ -5789,7 +5829,9 @@ local function warn_pending(buf)
       break
     end
     local day = item.note:match("^%d%d%d%d%-(%d%d%-%d%d)") or item.note
-    local left = item.pending ~= "" and " · " .. shorten(item.pending, 40) or ""
+    local left = item.pending and item.pending ~= "" and " · " .. shorten(item.pending, 40)
+      or item.unsent > 0 and " · " .. item.unsent .. " not sent"
+      or ""
     table.insert(lines, "◷ " .. day .. "  " .. item.title .. left)
   end
   vim.notify(table.concat(lines, "\n"), vim.log.levels.WARN, { title = "Claude ideas" })
@@ -5802,8 +5844,9 @@ local function notes_root()
   return vim.fs.root(dir, ".git") or dir
 end
 
--- Counts the ideas whose last run ended pending (archived ones left out) and
--- publishes it for the kitty tab. Runs on startup, when a run finishes and
+-- Counts the ideas that wait on me (sent.waiting: ended pending or have
+-- lines not sent yet, archived ones left out) and publishes it for the
+-- kitty tab. Runs on startup, when a run finishes and
 -- when a note is written (archiving writes too), a moment later so several
 -- writes in a row count once. Scanning my notes takes ~20 ms
 local pending_timer
@@ -5817,7 +5860,7 @@ refresh_pending = function()
       local count = 0
       local items = scan_ideas(notes_root())
       for _, item in ipairs(items) do
-        if item.pending and not item.archived then
+        if sent.waiting(item) then
           count = count + 1
         end
       end

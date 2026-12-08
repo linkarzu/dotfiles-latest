@@ -79,5 +79,44 @@ class StillWrites(unittest.TestCase):
         self.assertTrue(takes_lock("python3 - scripts/x.py <<'EOF'\nopen('x','w')\nEOF"))
 
 
+class OutsideTheRepo(unittest.TestCase):
+    """2026-12-08 audit: writes that never touch the repo took its lock"""
+
+    def test_redirect_outside_repo(self):
+        self.assertFalse(takes_lock("cat > /tmp/guard.js <<'EOF'\nconst x = a > b;\nEOF"))
+        self.assertFalse(takes_lock("echo '- note' >> ~/.claude/projects/x/memory/notes.md"))
+        self.assertTrue(takes_lock("echo x > notes.md"))
+        self.assertTrue(takes_lock("cat > hammerspoon/x.lua <<'EOF'\nreturn 1\nEOF"))
+
+    def test_greater_than_inside_quotes(self):
+        self.assertFalse(takes_lock("awk -F: '$1>15000 {print}' log.txt"))
+        self.assertFalse(takes_lock('grep -E "error|retry" log.txt | head'))
+
+    def test_heredoc_body_is_not_commands(self):
+        self.assertFalse(takes_lock("cat <<'EOF' | wc -l\n</g>\n// comment\n./not-run.sh\nEOF"))
+
+    def test_variables_set_in_the_command(self):
+        self.assertFalse(takes_lock("S=/tmp/scratch; cd $S && rm -f *.png && magick a.png b.png"))
+        self.assertFalse(takes_lock('A="$HOME/Library/Mobile Documents/x"; cd "$A" && sed -i \'\' s/a/b/ f.rs'))
+        self.assertFalse(takes_lock("P=$(mktemp -d) && mkdir $P/x && echo '{}' > $P/x/a.json"))
+        self.assertTrue(takes_lock("cd $UNKNOWN && rm -f x"))
+
+    def test_write_commands_aimed_outside(self):
+        self.assertFalse(takes_lock("mkdir -p /tmp/x && ffmpeg -y -i ~/Documents/in.mp4 /tmp/x/out.jpg"))
+        self.assertFalse(takes_lock("cp scripts/x.py /tmp/x.py"))
+        self.assertFalse(takes_lock("cd /tmp/k; for c in c01 c02; do ffmpeg -i $c.mp4 r-$c.jpg; done"))
+        self.assertFalse(takes_lock("sips -g pixelWidth a.jpg"))
+        self.assertTrue(takes_lock("cp /tmp/x.py scripts/x.py"))
+        self.assertTrue(takes_lock("rm -f scripts/old.py"))
+        self.assertTrue(takes_lock("ls *.tmp | xargs rm"))
+        self.assertTrue(takes_lock("cd /tmp && cp a " + REPO + "/b"))
+
+    def test_folder_runs_still_count(self):
+        # scripts, interpreters and git can write anything where they run
+        self.assertTrue(takes_lock("python3 - <<'EOF'\nimport json\nEOF"))
+        self.assertTrue(takes_lock("cd /tmp && git -C " + REPO + " commit -m x"))
+        self.assertFalse(takes_lock("cd ~/Documents && python3 - <<'EOF'\nprint(1)\nEOF"))
+
+
 if __name__ == "__main__":
     unittest.main()

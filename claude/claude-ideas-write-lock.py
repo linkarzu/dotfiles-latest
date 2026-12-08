@@ -35,9 +35,11 @@ Standard library only, it runs with the system python3.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 LOCK = os.environ.get("CLAUDE_IDEAS_LOCK", "")
@@ -59,7 +61,7 @@ WRITE_COMMANDS = {
     "ffmpeg", "magick", "convert", "sips", "cwebp", "avifenc", "rembg",
     # interpreters and runners can write anything
     "bash", "sh", "zsh", "python", "python3", "node", "deno", "npx", "bunx", "lua", "nvim",
-    "ruby", "perl", "osascript",
+    "ruby", "perl", "osascript", "sandbox-exec",
 }
 WRAPPERS = {"sudo", "env", "xargs", "time", "nohup", "command", "exec", "nice", "timeout"}
 SCRIPT = re.compile(r"\.(sh|py|js|ts|lua|rb|pl)$")
@@ -91,30 +93,151 @@ def first_word(segment):
     return words[0] if words else ""
 
 
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+
+
+def mask_quotes(text, keep=""):
+    """text with what's inside quotes replaced by x, same length, so a > in
+    awk '$1>5', a | in grep -E "a|b" or a space in "Mobile Documents" isn't
+    read as shell syntax. keep: characters left as they are inside "..." """
+    def mask(match):
+        quoted = match.group(0)
+        body = quoted[1:-1]
+        if quoted[0] == '"' and keep:
+            body = "".join(c if c in keep else "x" for c in body)
+        else:
+            body = "x" * len(body)
+        return quoted[0] + body + quoted[-1]
+    return QUOTED.sub(mask, text)
+
+
 def segments(command):
-    # a command substitution is a command of its own: in F=$(readlink -f ~/x)
-    # the command is readlink, not the ~/x the assignment would leave first
-    return re.split(r"&&|\|\||[;|\n`]|[$<>]\(", command)
+    """The commands of a line: split on ; && || | and newlines outside quotes.
+    A command substitution is a command of its own, even inside "...": in
+    F=$(readlink -f ~/x) the command is readlink, not the ~/x the assignment
+    would leave first"""
+    masked = mask_quotes(command, keep="$`(")
+    found, start = [], 0
+    for match in re.finditer(r"&&|\|\||[;|\n`]|[$<>]\(", masked):
+        found.append(command[start:match.start()])
+        start = match.end()
+    found.append(command[start:])
+    return found
+
+
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def split_heredocs(command):
+    """The command without heredoc bodies, and the bodies in the order their
+    << appear. A body is text fed to a command, not commands: </g> in an SVG
+    or // in Rust inside one aren't scripts run by their path"""
+    lines = command.split("\n")
+    kept, bodies = [], []
+    i = 0
+    while i < len(lines):
+        kept.append(lines[i])
+        for match in HEREDOC.finditer(lines[i]):
+            body = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != match.group(2):
+                body.append(lines[i])
+                i += 1
+            bodies.append("\n".join(body))
+        i += 1
+    return "\n".join(kept), bodies
+
+
+# > file, >> file, &> file, 2> file, >| file. Not 2>&1
+REDIRECT = re.compile(r"(&>>?|\d?>>?\|?)(?!&)\s*")
+
+
+def redirects(segment):
+    """(segment without its redirections, the files they write)"""
+    masked = mask_quotes(segment)
+    targets, cuts = [], []
+    for match in REDIRECT.finditer(masked):
+        end = match.end()
+        while end < len(masked) and not masked[end].isspace() and masked[end] not in ";|&<>)":
+            end += 1
+        target = segment[match.end():end].strip("'\"")
+        if target and not target.startswith("/dev/"):
+            targets.append(target)
+        cuts.append((match.start(), end))
+    for start, end in reversed(cuts):
+        segment = segment[:start] + " " + segment[end:]
+    return segment, targets
+
+
+def argv(segment):
+    """The words a segment runs, quotes removed, past assignments and wrappers"""
+    text = redirects(segment)[0].strip().lstrip("({!").rstrip("&) ")
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    words = [w for w in words if not re.match(r"^\d?>&\d$|^&$", w)]
+    while words and (re.match(r"^\w+=", words[0]) or words[0] in WRAPPERS or words[0].startswith("-")):
+        if words[0] == "command" and len(words) > 1 and words[1] in ("-v", "-V"):
+            return []
+        words.pop(0)
+    return words
 
 
 def segment_writes(segment):
     if any(re.search(p, segment) for p in WRITE_PATTERNS):
         return True
-    word = first_word(segment)
+    words = argv(segment)
+    word = words[0] if words else ""
     name = os.path.basename(word)
     if name in WRITE_COMMANDS or SCRIPT.search(word) or word.startswith("./"):
         return True
     # a script by its path (scripts/thumb, ~/bin/x), not a tool from PATH
     if "/" in word and not word.startswith(("/usr/", "/bin/", "/opt/homebrew/bin/")):
         return True
-    return ">" in HARMLESS_REDIRECTS.sub("", segment)
+    return bool(redirects(segment)[1])
 
 
 def writes(command):
-    return any(segment_writes(s) for s in segments(command))
+    return any(segment_writes(s) for s in segments(split_heredocs(command)[0]))
 
 
 INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node", "deno", "lua", "ruby", "perl", "osascript"}
+
+# commands that only change the files they name: the repo is safe when every
+# one of those is outside it. The rest (git, sed -i, interpreters, scripts) can
+# write anything in the folder they run in
+LAST_ARG_WRITES = {"cp", "mv", "ln", "rsync", "install", "ffmpeg", "magick", "convert", "cwebp", "avifenc", "rembg"}
+ALL_ARGS_WRITE = {"rm", "mkdir", "rmdir", "touch", "chmod", "chown", "tee", "truncate", "trash", "sips"}
+
+
+def file_targets(words):
+    """The files a plain file command writes, [] when it only reads (sips -g,
+    rsync -n), None when it isn't one or names none"""
+    name = os.path.basename(words[0]) if words else ""
+    if name not in LAST_ARG_WRITES | ALL_ARGS_WRITE:
+        return None
+    args = words[1:]
+    if name == "rsync" and any(re.match(r"^-[a-zA-Z]*n|^--dry-run", a) for a in args):
+        return []
+    targets = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-o", "--out", "--output")]
+    if targets and name in ("sips", "cwebp", "avifenc"):
+        return targets
+    if name == "sips":
+        # sips -g only reads, sips -s without --out changes the file in place
+        if not any(a in ("-s", "--setProperty", "-r", "--rotate", "-z", "--resampleHeightWidth",
+                         "-Z", "--resampleHeightWidthMax", "-c", "--cropToHeightWidth") for a in args):
+            return targets
+    if name in LAST_ARG_WRITES:
+        if args and not args[-1].startswith("-"):
+            targets.append(args[-1])
+    else:
+        paths = [a for a in args if not a.startswith("-")]
+        if name in ("chmod", "chown") and paths:
+            paths = paths[1:]
+        targets += paths
+    # none named (xargs rm, ffmpeg ... -f null -): None, judged by its folder
+    return targets or None
 
 
 def resolve(path, cur):
@@ -124,6 +247,22 @@ def resolve(path, cur):
 
 def inside(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def expand(text, env):
+    """$VAR and ${VAR} from the command's own assignments or the environment,
+    None when one is unknown or it holds a $( )"""
+    def value(match):
+        name = match.group(1) or match.group(2)
+        found = env.get(name, os.environ.get(name)) if name in env or name in os.environ else None
+        if found is None:
+            raise KeyError(name)
+        return found
+    try:
+        text = re.sub(r"\$\{(\w+)\}|\$(\w+)", value, text)
+    except KeyError:
+        return None
+    return None if re.search(r"[$`]", text) else text
 
 
 def program_words(segment):
@@ -143,6 +282,22 @@ def program_words(segment):
     return found
 
 
+def assignments(segment, env):
+    """Note VAR=value (and export VAR=value) of a segment that only assigns"""
+    text = segment.strip()
+    text = text[len("export "):] if text.startswith("export ") else text
+    for match in re.finditer(r"""(?:^|\s)(\w+)=("[^"]*"|'[^']*'|[^\s"']*)""", text):
+        raw = match.group(2)
+        if raw.startswith("'"):
+            env[match.group(1)] = raw.strip("'")
+            continue
+        found = expand(raw.strip('"'), env)
+        # F=$(...) leaves F= here, its value comes from a command
+        if raw == "" and re.search(re.escape(match.group(1)) + r"=\s*$", text):
+            found = None
+        env[match.group(1)] = os.path.expanduser(found) if found is not None else None
+
+
 def in_repo(event):
     """Whether this call can change a file inside the repo. Leans to yes: a
     miss lets two ideas write the repo at once, a false yes only waits"""
@@ -154,24 +309,80 @@ def in_repo(event):
     if event.get("tool_name") != "Bash":
         path = tool_input.get("file_path") or tool_input.get("notebook_path")
         return not path or inside(resolve(path, cwd), root)
-    command = tool_input.get("command", "")
-    # each write runs in the folder of the last cd before it
+    command, bodies = split_heredocs(tool_input.get("command", ""))
+    # $PWD is the folder the command is in, not the hook's
+    env = {"PWD": cwd}
+    # each write runs in the folder of the last cd before it, unknown (a
+    # variable it can't expand) counts as the repo
     cur = cwd
+
+    def touches(path):
+        found = expand(path, env)
+        if found is None:
+            # r-$c.jpg: a name in this folder, whatever $c is
+            dollar = path.find("$")
+            if dollar <= 0 or "/" in path[dollar:] or expand(path[:dollar], env) is None:
+                return True
+            found = path[:dollar] + "x"
+        return inside(resolve(found, cur), root)
+
+    # writes that can't be judged by their files: searched below for a repo path
+    loose = []
+    # P=$(mktemp -d): P is a temp folder
+    pending = None
     for segment in segments(command):
-        words = segment.strip().lstrip("({!").split()
-        if words and words[0] in ("cd", "pushd"):
-            target = next((w for w in words[1:] if not w.startswith("-")), "~")
-            # a folder in a variable or a $( ) (split off, leaving a bare quote)
-            # could be the repo
-            dynamic = re.search(r"[$`]", target) or not target.strip("'\"")
-            cur = root if dynamic else resolve(target, cur)
+        if pending and (argv(segment) or [""])[0] == "mktemp":
+            env[pending] = os.path.join(tempfile.gettempdir(), "mktemp")
+            pending = None
             continue
-        if segment_writes(segment) and inside(os.path.realpath(cur), root):
+        pending = None
+        # the heredoc bodies this command reads
+        mine = [bodies.pop(0) for _ in HEREDOC.finditer(segment) if bodies]
+        text = segment.strip().lstrip("({!")
+        if re.match(r"(cd|pushd)(\s|$)", text):
+            try:
+                words = shlex.split(text)
+            except ValueError:
+                words = text.split()
+            target = next((w for w in words[1:] if not w.startswith("-")), "~")
+            # empty: a $( ) split off, leaving its quotes
+            found = expand(target, env) if target.strip("'\"") else None
+            cur = root if found is None else resolve(found, cur)
+            env["PWD"] = cur
+            continue
+        loop = re.match(r"\s*for\s+(\w+)\s+in\s+(.*)", segment)
+        if loop:
+            # for c in c01 c02: $c is a plain name, for f in /tmp/*.png: unknown
+            items = loop.group(2).split()
+            env[loop.group(1)] = items[0] if items and not re.search(r"[/$`*]", loop.group(2)) else None
+            continue
+        if ASSIGNMENTS.sub("", segment.strip()) == "" or segment.strip().startswith("export "):
+            assignments(segment, env)
+            last = re.search(r"(\w+)=\s*$", segment)
+            pending = last.group(1) if last else None
+            continue
+        bare, targets = redirects(segment)
+        if any(touches(t) for t in targets):
             return True
-    # or it names a path in the repo, as an argument, a redirect or inside a
-    # heredoc (git -C <repo> commit, cp x <repo>/y, open('<repo>/x', 'w'))
-    text = command
-    for segment in segments(command):
+        # past its redirections, judged below by the files it names or its folder
+        if not segment_writes(bare):
+            continue
+        words = argv(segment)
+        targets = file_targets(words)
+        if targets is not None:
+            if any(touches(t) for t in targets):
+                return True
+            continue
+        if not words and not any(re.search(p, segment) for p in WRITE_PATTERNS):
+            continue
+        if inside(os.path.realpath(cur), root):
+            return True
+        loose.append(segment)
+        loose += mine
+    # or it names a path in the repo, as an argument or inside a heredoc
+    # (git -C <repo> commit, open('<repo>/x', 'w'))
+    text = "\n".join(loose)
+    for segment in loose:
         for word in program_words(segment):
             if inside(resolve(word, cwd), root):
                 text = text.replace(word, " ", 1)

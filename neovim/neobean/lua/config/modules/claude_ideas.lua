@@ -51,15 +51,14 @@
 --   of them) or <leader>au (this one, or back from the archive file), see
 --   "archive" below. <leader>ah still lists them, tagged archived
 -- - An idea whose last run ended "Result: Pending: ..." shows ◷ pending in
---   <leader>ah too, <leader>ap lists only those from every note, opening
---   today's daily note warns once a day when other days have some, and the
+--   <leader>ah too, <leader>ap lists only those from every note, and the
 --   kitty tab shows how many in yellow (claude_ideas_pending). Something
 --   else can settle it with a newer log entry: Meeting Manager's <leader>mys
 --   adds "- HH:MM Scheduled with `<leader>mys` → Livestream scheduled" to
 --   the idea a livestream block sits in, and the reload clears the tag
 -- - @cl; lines not sent yet count as pending too: <leader>ap lists their H2
 --   with "✎ 2 not sent" (one row per idea, Enter on the first one), and
---   they count in the warning and the kitty tab (sent.waiting)
+--   they count in the kitty tab (sent.waiting)
 -- - A run that died before it finished (Neovim killed, claude failing) or
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
@@ -5556,7 +5555,7 @@ end
 -- line a running idea already got (⇢ sent) left out. An H2 with unsent lines
 -- and no run yet (a fresh "New idea", an @newcl; under Daily Note) comes as
 -- an item too, with fresh = true and no session: unsent lines count as
--- pending (<leader>ap, the kitty count, the warning on today's note)
+-- pending (<leader>ap and the kitty count)
 local function scan_ideas(root)
   local result = vim
     .system({
@@ -5787,56 +5786,6 @@ end
 -- ;cl types "- @cl; " (a bullet, the way I write them), ;newcl starts a new
 -- idea (M.new_section), registered here like the ;livestream snippets so they
 -- go with the switch file too
--- The notes root of today's daily note (personal or work), nil for any
--- other note
-local function today_root(buf)
-  local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
-  local daily_note = require("config.modules.daily_note")
-  for _, dir in ipairs({ daily_note.personal_dir, daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false }) do
-    if dir and vim.fs.normalize(daily_note.today_path(dir)) == path then
-      return vim.fs.root(path, ".git") or dir
-    end
-  end
-end
-
--- Opening today's daily note warns me when ideas in other notes ended
--- pending or have lines not sent yet (sent.waiting), once a day: their ◷ tag
--- only shows in their own note, so an idea waiting on me since yesterday
--- would stay out of sight. Archived ones don't count, <leader>au on an idea
--- I no longer need silences it
-local warned = {}
-local function warn_pending(buf)
-  if not api.nvim_buf_is_valid(buf) then
-    return
-  end
-  local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
-  local root = not warned[path] and today_root(buf)
-  if not root then
-    return
-  end
-  warned[path] = true
-  local list = vim.tbl_filter(function(item)
-    return sent.waiting(item) and vim.fs.normalize(item.file) ~= path
-  end, scan_ideas(root))
-  if #list == 0 then
-    return
-  end
-  local lines =
-    { (#list == 1 and "1 idea" or #list .. " ideas") .. " pending from other days, <leader>ap lists them", "" }
-  for i, item in ipairs(list) do
-    if i > 5 then
-      table.insert(lines, "… and " .. (#list - 5) .. " more")
-      break
-    end
-    local day = item.note:match("^%d%d%d%d%-(%d%d%-%d%d)") or item.note
-    local left = item.pending and item.pending ~= "" and " · " .. shorten(item.pending, 40)
-      or item.unsent > 0 and " · " .. item.unsent .. " not sent"
-      or ""
-    table.insert(lines, "◷ " .. day .. "  " .. item.title .. left)
-  end
-  vim.notify(table.concat(lines, "\n"), vim.log.levels.WARN, { title = "Claude ideas" })
-end
-
 -- The notes root of the daily notes I'm working in (personal or work, by
 -- the cwd), where the pending count looks for ideas
 local function notes_root()
@@ -6071,7 +6020,6 @@ function M.setup()
         pending[ev.buf] = nil
         conceal_meta(ev.buf)
         restore_status(ev.buf)
-        warn_pending(ev.buf)
         -- an edit that replaced the whole note (set_lines 0, -1) leaves the
         -- sent marks where they were too
         for _, idea in pairs(ideas) do
@@ -6106,7 +6054,6 @@ function M.setup()
     if api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf):match("%.md$") then
       conceal_meta(buf)
       restore_status(buf)
-      warn_pending(buf)
     end
   end
   api.nvim_create_autocmd("BufWritePost", {
@@ -6251,7 +6198,6 @@ end
 M._reply_to = function(idea, text)
   return reply_to(idea, text)
 end
-M._warn_pending = warn_pending
 M._restore_status = restore_status
 M._pending_left = pending_left
 M._pending_count = function()

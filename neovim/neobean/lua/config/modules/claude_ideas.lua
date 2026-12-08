@@ -6041,6 +6041,32 @@ function M.setup()
   -- Neovim with a daily note open" and mosh closed
   local daily_note = require("config.modules.daily_note")
   local work_dir -- read_work_env_path runs a login zsh: once, and only if needed
+  local function start_if_daily(buf)
+    local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
+    if not vim.fn.fnamemodify(path, ":t"):match("^%d%d%d%d%-%d%d%-%d%d.*%.md$") then
+      return
+    end
+    local function under(dir)
+      return dir and vim.startswith(path, vim.fs.normalize(dir) .. "/")
+    end
+    if not under(daily_note.personal_dir) then
+      if work_dir == nil then
+        work_dir = daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false
+      end
+      if not under(work_dir or nil) then
+        return
+      end
+    end
+    start_server()
+  end
+  -- setup runs from keymaps.lua, which LazyVim loads on VeryLazy: the note
+  -- given on the command line is already in its window by then, its
+  -- BufWinEnter long gone
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if not server then
+      start_if_daily(api.nvim_win_get_buf(win))
+    end
+  end
   api.nvim_create_autocmd("BufWinEnter", {
     group = group,
     pattern = "*.md",
@@ -6048,22 +6074,7 @@ function M.setup()
       if server then
         return true -- deletes this autocmd
       end
-      local path = vim.fs.normalize(api.nvim_buf_get_name(ev.buf))
-      if not vim.fn.fnamemodify(path, ":t"):match("^%d%d%d%d%-%d%d%-%d%d") then
-        return
-      end
-      local function under(dir)
-        return dir and vim.startswith(path, vim.fs.normalize(dir) .. "/")
-      end
-      if not under(daily_note.personal_dir) then
-        if work_dir == nil then
-          work_dir = daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false
-        end
-        if not under(work_dir or nil) then
-          return
-        end
-      end
-      start_server()
+      start_if_daily(ev.buf)
     end,
   })
   local pending = {}

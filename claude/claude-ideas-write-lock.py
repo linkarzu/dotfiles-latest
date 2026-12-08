@@ -83,7 +83,9 @@ def first_word(segment):
 
 
 def segments(command):
-    return re.split(r"&&|\|\||[;|\n]", command)
+    # a command substitution is a command of its own: in F=$(readlink -f ~/x)
+    # the command is readlink, not the ~/x the assignment would leave first
+    return re.split(r"&&|\|\||[;|\n`]|[$<>]\(", command)
 
 
 def segment_writes(segment):
@@ -150,8 +152,10 @@ def in_repo(event):
         words = segment.strip().lstrip("({!").split()
         if words and words[0] in ("cd", "pushd"):
             target = next((w for w in words[1:] if not w.startswith("-")), "~")
-            # a folder in a variable could be the repo
-            cur = root if re.search(r"[$`]", target) else resolve(target, cur)
+            # a folder in a variable or a $( ) (split off, leaving a bare quote)
+            # could be the repo
+            dynamic = re.search(r"[$`]", target) or not target.strip("'\"")
+            cur = root if dynamic else resolve(target, cur)
             continue
         if segment_writes(segment) and inside(os.path.realpath(cur), root):
             return True

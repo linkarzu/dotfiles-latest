@@ -2337,12 +2337,13 @@ local function finish(idea, code, stderr)
   publish()
   refresh_pending()
 
-  -- reopen it for the phone once nothing else is about to run it
-  if idea.status ~= "stopped" then
-    vim.defer_fn(function()
-      phone_start(idea)
-    end, 1500)
-  end
+  -- reopen it for the phone once nothing else is about to run it. A run I
+  -- stopped waits longer: I often send it again right away, and phone_start
+  -- skips an idea that's running by then (10 s, app.stop_grace: app is
+  -- declared further down)
+  vim.defer_fn(function()
+    phone_start(idea)
+  end, idea.status == "stopped" and 10000 or 1500)
 
   if resend then
     dispatch(idea)
@@ -2422,6 +2423,7 @@ end
 --              waiting = callbacks to run once it's stopped }
 local phones = {}
 local app = {} -- app turns, below
+app.stop_grace = 10 -- seconds a stopped idea waits for its app copy
 
 local function phone_cmd(args)
   return vim.list_extend({ vim.fn.exepath("claude") }, args)
@@ -6155,7 +6157,11 @@ function app.keep(items)
   local open = open_sessions()
   for _, item in ipairs(keep) do
     local idea = not phones[item.session] and app.idea_of(item)
-    if idea and not idea.job and idea.status ~= "stopped" then
+    -- a stopped idea gets its copy too (two stopped ideas were missing from
+    -- the app, 2026-12-07), but not in the seconds after I stop it: the end
+    -- of the run starts it then, unless I sent it again
+    local just_stopped = idea and idea.status == "stopped" and os.time() - (idea.finished or 0) < app.stop_grace
+    if idea and not idea.job and not just_stopped then
       -- the first time, a copy left by a Neovim that didn't quit cleanly
       -- (its note tools talk to a socket that's gone) is started again
       local stray = open[item.session] and not app.strays_checked and stray_phone(item.session)

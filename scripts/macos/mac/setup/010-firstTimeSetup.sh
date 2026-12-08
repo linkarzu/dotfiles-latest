@@ -451,6 +451,9 @@ echo "########################################################################"
 # https://apple.stackexchange.com/questions/310495/can-login-items-be-added-via-the-command-line-in-high-sierra
 osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/kitty.app", hidden:false}'
 # osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ghostty.app", hidden:false}'
+# Claude remote sessions only work while the Claude app is running. macOS
+# ignores hidden:true for login items now, so its window may show at login
+osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Claude.app", hidden:true}'
 
 # MacOS stores the current session info in a file while your logged on and
 # stores info on what Apps are currently open, window size and position.

@@ -60,10 +60,6 @@
 -- - A run that died before it finished (Neovim killed, claude failing) or
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
--- - The 10 ideas worked on last (archived ones left out) stay open in the
---   Claude mobile and desktop apps (phone copies, app.keep), and each turn I have with it there gets a
---   "- HH:MM (app) <what I typed> → <result>" log entry when it ends, so its
---   status follows (see "app turns" below)
 
 local M = {}
 
@@ -1801,7 +1797,7 @@ function sent.links(note, lines)
   return out
 end
 
-local function system_prompt(idea, phone)
+local function system_prompt(idea)
   local naming = ""
   if vim.startswith(idea.title, new_title) then
     naming = "\n- Your heading is a placeholder. Before anything else, rename it with"
@@ -1830,19 +1826,10 @@ local function system_prompt(idea, phone)
     "- Your work folder is "
       .. idea.cwd
       .. ". When an instruction is about files there, work on those files; the note is where the user steers you.",
-    phone
-        and (
-          "- This copy of the session is open in the Claude mobile and desktop apps (Remote Control):"
-          .. " the user talks to you there, so a message they type in the app is an instruction too."
-          .. " To ask the user anything, use AskUserQuestion (the Neovim question popup is not available here)."
-          .. " Ask one question at a time."
-        )
-      or (
-        "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
-        .. " (AskUserQuestion is not available). Ask one question at a time. If it times out, the question"
-        .. " stays open in Neovim and the user's answer comes as your next run: end with Result: Pending,"
-        .. " no need to ask for a new @cl; line."
-      ),
+    "- To ask the user anything, call mcp__ideas__ask_user and wait for the answer"
+      .. " (AskUserQuestion is not available). Ask one question at a time. If it times out, the question"
+      .. " stays open in Neovim and the user's answer comes as your next run: end with Result: Pending,"
+      .. " no need to ask for a new @cl; line.",
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
@@ -1863,7 +1850,7 @@ local function system_prompt(idea, phone)
     "- Your H3s in the section run newest first: a new report starts with its ### heading in"
       .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
       .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",
-    '- End every final message (not the note), also each reply in the Claude app, with one line:'
+    '- End every final message (not the note) with one line:'
       .. ' "Result: <what you did, at most 12 words>".',
     '- When the request isn\'t finished, that line is "Result: Pending: <what\'s left, at most 12 words>",'
       .. " so its heading shows pending, not done. Not finished means anything is still left to happen:"
@@ -1874,8 +1861,7 @@ local function system_prompt(idea, phone)
       .. " edit or upload, a draft still to send, a pick the user still has to make), with what's left"
       .. ' named, like "Result: Pending: you record it, then editing". Done means nothing is left to happen.',
   }, "\n")
-  -- the questions in the phone copy go to the app, not to the Neovim popup
-  return phone and (text:gsub("mcp__ideas__ask_user", "AskUserQuestion")) or text
+  return text
 end
 
 local function session_exists(session)
@@ -1947,7 +1933,6 @@ local function on_event(idea, ev)
 end
 
 local dispatch
-local phone_start -- the phone copies (below) and finish use each other
 
 local function summary_of(result)
   local summary
@@ -2390,14 +2375,6 @@ local function finish(idea, code, stderr)
   publish()
   refresh_pending()
 
-  -- reopen it for the phone once nothing else is about to run it. A run I
-  -- stopped waits longer: I often send it again right away, and phone_start
-  -- skips an idea that's running by then (10 s, app.stop_grace: app is
-  -- declared further down)
-  vim.defer_fn(function()
-    phone_start(idea)
-  end, idea.status == "stopped" and 10000 or 1500)
-
   if resend then
     dispatch(idea)
     return
@@ -2465,28 +2442,10 @@ local function mcp_config(idea)
   })
 end
 
--- ─── phone copies ──────────────────────────────────────────────────────────
--- A claude -p run can't use Remote Control, so once a run ends the idea's
--- session is reopened as a background session with it on
--- (claude --bg --resume <id> --remote-control <title>): it shows in the
--- Claude mobile and desktop apps, where I can keep going away from the mac.
--- One process per session, so dispatch stops the copy before the next run
--- (and finish starts it again), and quitting Neovim stops them all.
--- session -> { id = short id `claude stop` takes, or nil while starting,
---              waiting = callbacks to run once it's stopped }
-local phones = {}
-local app = {} -- app turns, below
-app.stop_grace = 10 -- seconds a stopped idea waits for its app copy
-
-local function phone_cmd(args)
-  return vim.list_extend({ vim.fn.exepath("claude") }, args)
-end
-
 -- Network mounts (the storage3 NFS shares under /System/Volumes/Data/mnt)
--- stay out of the folder picker's zoxide list, and app.keep checks an idea's
--- network folder without blocking. Checking that they exist means a stat, and
--- when storage3 is asleep or unreachable the hard automount makes that stat
--- wait on the network, freezing Neovim for seconds
+-- stay out of the folder picker's zoxide list. Checking that they exist
+-- means a stat, and when storage3 is asleep or unreachable the hard
+-- automount makes that stat wait on the network, freezing Neovim for seconds
 -- (the list is inside the function: the module is at Lua's limit of 200 locals)
 local function on_network(path)
   for _, root in ipairs({ "/System/Volumes/Data/mnt", "/Volumes", "/Network", "/mnt" }) do
@@ -2497,154 +2456,15 @@ local function on_network(path)
   return false
 end
 
-local function phone_stop(idea, done)
-  local copy = phones[idea.session]
-  if not copy then
-    return done and done()
-  end
-  if done then
-    table.insert(copy.waiting, done)
-  end
-  if not copy.id or copy.stopping then
-    copy.stop = true -- phone_start stops it once it knows the id
-    return
-  end
-  copy.stopping = true
-  vim.system(phone_cmd({ "stop", copy.id }), { env = claude_env(), clear_env = true }, function()
-    vim.system(phone_cmd({ "rm", copy.id }), { env = claude_env(), clear_env = true }, function()
-      vim.schedule(function()
-        -- the transcript is free once the process is gone (open_sessions)
-        local tries = 0
-        local function settle()
-          tries = tries + 1
-          if open_sessions()[idea.session] and tries < 30 then
-            return vim.defer_fn(settle, 100)
-          end
-          phones[idea.session] = nil
-          -- what I said in the app before it stopped goes to the log first
-          pcall(app.sync, idea, true)
-          for _, cb in ipairs(copy.waiting) do
-            cb()
-          end
-        end
-        settle()
-      end)
-    end)
-  end)
-end
-
-phone_start = function(idea, checked)
-  if idea.job or phones[idea.session] or not session_exists(idea.session) then
-    return
-  end
-  -- an idea working on storage3 (the blog): its folder is checked in libuv's
-  -- threadpool, so a sleeping storage3 doesn't freeze Neovim at startup.
-  -- Once it answered the mount is awake and the claude --bg below can cd there
-  if not checked and on_network(idea.cwd) then
-    return vim.uv.fs_stat(idea.cwd, function(err, stat)
-      if not err and stat and stat.type == "directory" then
-        vim.schedule(function()
-          phone_start(idea, true)
-        end)
-      end
-    end)
-  end
-  if open_sessions()[idea.session] or (not checked and vim.fn.isdirectory(idea.cwd) == 0) or not start_server() then
-    return
-  end
-  local note_rule = "/" .. idea.note
-  local cmd = phone_cmd({
-    "--bg",
-    "--resume",
-    idea.session,
-    -- --bg drops the --remote-control name (the app lists it as
-    -- "<hostname>-<word>", or not at all), the session name sticks
-    "--name",
-    idea.title,
-    "--remote-control",
-    idea.title,
-    "--mcp-config",
-    mcp_config(idea),
-    "--permission-mode",
-    "auto",
-    "--append-system-prompt",
-    system_prompt(idea, true),
-    "--allowedTools",
-    "mcp__ideas",
-    "--disallowedTools",
-    "mcp__ideas__ask_user",
-    "mcp__ideas__permission_prompt",
-    "Read(" .. note_rule .. ")",
-    "Edit(" .. note_rule .. ")",
-    "Write(" .. note_rule .. ")",
-  })
-  if idea.model then
-    vim.list_extend(cmd, { "--model", idea.model })
-  end
-  local copy = { waiting = {} }
-  phones[idea.session] = copy
-  vim.system(cmd, { cwd = idea.cwd, env = claude_env(), clear_env = true, text = true }, function(obj)
-    vim.schedule(function()
-      -- "backgrounded · 28e32b01 (idle — send a prompt to start)"
-      copy.id = obj.code == 0 and (obj.stdout or ""):match("backgrounded%s+·%s+(%S+)")
-      if not copy.id then
-        phones[idea.session] = nil
-        local why = vim.trim((obj.stderr or "") .. (obj.stdout or ""))
-        vim.notify(idea.title .. ": no phone copy: " .. why, vim.log.levels.WARN, { title = "Claude" })
-        for _, cb in ipairs(copy.waiting) do
-          cb()
-        end
-      elseif copy.stop then
-        phone_stop(idea)
-      else
-        app.watch()
-      end
-    end)
-  end)
-end
-
--- a background copy left by a Neovim that didn't quit cleanly: its short id
-local function stray_phone(session)
-  local out = vim.system(phone_cmd({ "agents", "--json" }), { env = claude_env(), clear_env = true, text = true })
-    :wait(3000)
-  local ok, list = pcall(vim.json.decode, out.stdout or "")
-  if not ok or type(list) ~= "table" then
-    return nil
-  end
-  for _, a in ipairs(list.agents or list) do
-    if type(a) == "table" and a.sessionId == session and a.kind == "background" and a.id then
-      return a.id
-    end
-  end
-end
-
--- ─── app turns ─────────────────────────────────────────────────────────────
--- What I tell an idea in the Claude mobile or desktop app (its phone copy)
--- goes to the same transcript, and Claude updates the note from there, but
--- only a Neovim run wrote the Claude log, so the log and the idea's status
--- (◷ pending, <leader>ap, the kitty count) never heard of it. Now each turn
--- I send from the app gets its log entry once it ends:
---   - 15:09 (app) The title card is animated? → Sent phone sample ...
--- The transcript of each idea with a phone copy is read every few seconds
--- while the copy is up, once more when it stops, and once when Neovim first
--- sees the idea (a turn while Neovim was closed). What's been read is kept
--- in app.file (session -> { offset = bytes read, started = a Neovim run
--- seen, the app prompts before it aren't the idea's }), so nothing is logged
--- twice; a turn still going is read again from its prompt next time
-app.file = vim.fn.stdpath("state") .. "/claude-ideas-app-sync.json"
-
-function app.records()
-  if not app.state then
-    local ok, data = pcall(function()
-      return vim.json.decode(table.concat(vim.fn.readfile(app.file), "\n"))
-    end)
-    app.state = ok and type(data) == "table" and data or {}
-  end
-  return app.state
-end
+-- When an idea last did real work: the time of the last user or assistant
+-- message in its transcript, for scan_ideas' order (<leader>ah). Not the
+-- file's mtime: Claude Code writes bookkeeping lines to it that aren't work.
+-- Transcripts only grow, so the first time reads the last 256 KB and then
+-- only what was added
+local turns = {} -- path -> { size = bytes read up to the last full line, at }
 
 -- "2026-12-06T15:53:46.609Z" (UTC) -> os.time()
-function app.utc_time(ts)
+local function utc_time(ts)
   local y, mo, d, h, mi, s = (ts or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
   if not y then
     return os.time()
@@ -2654,17 +2474,8 @@ function app.utc_time(ts)
   return t + os.difftime(t, os.time(os.date("!*t", t)))
 end
 
--- When an idea last did real work (a run, an app turn): the time of the last
--- user or assistant message in its transcript, for scan_ideas' order. Not the
--- file's mtime: stopping a phone copy writes a cost-state line to it and
--- starting one a bridge_status line, so each copy app.keep stopped or started
--- became the newest idea, 12 ideas took turns in its 10 places, and every
--- note save stopped and started several claude processes (469 starts and 279
--- kills on 2026-12-07, Neovim froze while I typed). Transcripts only grow, so
--- the first time reads the last 256 KB and then only what was added
-app.turns = {} -- path -> { size = bytes read up to the last full line, at }
-function app.last_turn(path, stat)
-  local c = app.turns[path]
+local function last_turn(path, stat)
+  local c = turns[path]
   if c and c.size == stat.size then
     return c.at
   end
@@ -2685,166 +2496,12 @@ function app.last_turn(path, stat)
   for line in data:sub(1, last_nl):gmatch("[^\n]+") do
     if line:find('"role":"user"', 1, true) or line:find('"role":"assistant"', 1, true) then
       local ts = line:match('"timestamp":"(%d+%-%d+%-%d+T[%d:%.]+Z)"')
-      at = ts and app.utc_time(ts) or at
+      at = ts and utc_time(ts) or at
     end
   end
   at = at or stat.mtime.sec
-  app.turns[path] = { size = from + last_nl, at = at }
+  turns[path] = { size = from + last_nl, at = at }
   return at
-end
-
--- What I typed in the app, on one line for the log
-function app.prompt(content)
-  local parts = {}
-  if type(content) == "string" then
-    parts = { content }
-  elseif type(content) == "table" then
-    for _, c in ipairs(content) do
-      if type(c) == "table" and c.type == "text" and type(c.text) == "string" then
-        table.insert(parts, c.text)
-      elseif type(c) == "table" and c.type == "image" then
-        table.insert(parts, "(image)")
-      end
-    end
-  end
-  -- a "→" of mine would be read as the start of the result
-  local text = vim.trim((table.concat(parts, " "):gsub("%s+", " "):gsub("→", "->")))
-  if vim.fn.strchars(text) > 400 then
-    text = vim.fn.strcharpart(text, 0, 400) .. "…"
-  end
-  return text ~= "" and text or "(no text)"
-end
-
--- stopped: the phone copy is going away, a turn it didn't finish is logged
--- as pending
-function app.sync(idea, stopped)
-  if idea.job or not (idea.buf and api.nvim_buf_is_valid(idea.buf)) or not idea_section(idea) then
-    return
-  end
-  -- not while I type in the note, next time
-  if api.nvim_get_current_buf() == idea.buf and vim.fn.mode():match("^[iR]") then
-    return
-  end
-  local file = vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. idea.session .. ".jsonl", false, true)[1]
-  local stat = file and vim.uv.fs_stat(file)
-  if not stat then
-    return
-  end
-  local records = app.records()
-  local rec = records[idea.session] or { offset = 0 }
-  if stat.size < rec.offset then
-    rec.offset = stat.size -- rewritten: only what comes next
-  end
-  if stat.size == rec.offset then
-    records[idea.session] = rec
-    return
-  end
-  local f = io.open(file, "rb")
-  if not f then
-    return
-  end
-  f:seek("set", rec.offset)
-  local data = f:read("*a") or ""
-  f:close()
-
-  local turns, turn, turn_at = {}, nil, nil
-  local pos = 1
-  local function decode(line)
-    local ok, d = pcall(vim.json.decode, line)
-    return ok and type(d) == "table" and d or nil
-  end
-  while true do
-    local nl = data:find("\n", pos, true)
-    if not nl then
-      break -- a line still being written
-    end
-    local line, start = data:sub(pos, nl - 1), rec.offset + pos - 1
-    pos = nl + 1
-    if line:find('"entrypoint":"sdk-cli"', 1, true) then
-      -- a run of mine: finish logs its prompts
-      rec.started, turn, turn_at = true, nil, nil
-    elseif line:find('"origin":{"kind":"human"}', 1, true) then
-      local d = rec.started and decode(line)
-      if d and d.type == "user" and not d.isMeta then
-        if not turn then
-          turn, turn_at = { prompts = {} }, start
-        end
-        table.insert(turn.prompts, app.prompt((d.message or {}).content))
-      end
-    elseif turn and line:find('"type":"assistant"', 1, true) and line:find('"type":"text"', 1, true) then
-      local d = decode(line)
-      for _, c in ipairs(d and type(d.message) == "table" and d.message.content or {}) do
-        if type(c) == "table" and c.type == "text" and type(c.text) == "string" and vim.trim(c.text) ~= "" then
-          turn.text = c.text
-        end
-      end
-    elseif turn and line:find('"subtype":"turn_duration"', 1, true) then
-      local d = decode(line)
-      turn.at = app.utc_time(d and d.timestamp)
-      table.insert(turns, turn)
-      turn, turn_at = nil, nil
-    end
-  end
-  if turn and stopped then
-    turn.at, turn.summary = os.time(), "Pending: the app turn stopped before it finished"
-    table.insert(turns, turn)
-    turn, turn_at = nil, nil
-  end
-  rec.offset = turn_at or (rec.offset + pos - 1)
-  records[idea.session] = rec
-  pcall(vim.fn.writefile, { vim.json.encode(records) }, app.file)
-  if #turns == 0 then
-    return
-  end
-
-  local summary
-  for _, t in ipairs(turns) do
-    summary = t.summary or summary_of(t.text)
-    local stamp = os.date("%H:%M", t.at)
-    local entries = {}
-    for i, p in ipairs(t.prompts) do
-      table.insert(entries, string.format("- %s (app) %s%s", stamp, p, i == #t.prompts and (" → " .. summary) or ""))
-    end
-    -- oldest first, each one on top: the newest ends up first
-    moves.log_entries(idea, entries, t.at)
-  end
-  idea.finished = turns[#turns].at
-  saved.set_run(idea.session, nil)
-  idea.status = is_pending(summary) and "pending" or "done"
-  idea.pending_why = pending_why(summary)
-  render(idea)
-  publish()
-  refresh_pending()
-  api.nvim_buf_call(idea.buf, function()
-    vim.cmd("silent! update")
-  end)
-end
-
--- every 5 s while a phone copy is up
-function app.watch()
-  if app.timer then
-    return
-  end
-  app.timer = vim.uv.new_timer()
-  app.timer:start(
-    5000,
-    5000,
-    vim.schedule_wrap(function()
-      if next(phones) == nil then
-        if app.timer then
-          app.timer:stop()
-          app.timer:close()
-          app.timer = nil
-        end
-        return
-      end
-      for session in pairs(phones) do
-        if ideas[session] then
-          pcall(app.sync, ideas[session])
-        end
-      end
-    end)
-  )
 end
 
 dispatch = function(idea, quiet)
@@ -2885,20 +2542,8 @@ dispatch = function(idea, quiet)
   -- their writes take turns (write lock)
   idea.root = repo_of(idea.cwd)
   idea.lock = write_lock(idea.root)
-  if phones[idea.session] then
-    return phone_stop(idea, function()
-      dispatch(idea, quiet)
-    end)
-  end
   -- two processes on one session both write its transcript and lose messages
   local pid = open_sessions()[idea.session]
-  local stray = pid and stray_phone(idea.session)
-  if stray then
-    phones[idea.session] = { id = stray, waiting = {} }
-    return phone_stop(idea, function()
-      dispatch(idea, quiet)
-    end)
-  end
   if pid then
     vim.notify(
       idea.title .. ": this conversation is open in another Claude (pid " .. pid .. "), close it there first",
@@ -3387,16 +3032,7 @@ local function idea_for(buf, sec)
     idea.title = sec.title
     return idea
   end
-  local new = not idea
   idea = idea or { session = session, inflight = {} }
-  if new then
-    -- what I said to it in the app while this Neovim wasn't watching
-    vim.defer_fn(function()
-      if ideas[session] == idea then
-        pcall(app.sync, idea)
-      end
-    end, 1000)
-  end
   if idea.buf and idea.buf ~= buf then
     clear_inflight(idea)
   end
@@ -5982,7 +5618,7 @@ local function scan_ideas(root)
           title = lines[head]:match("^##%s+(.-)%s*$"),
           file = file,
           pos = { head, 0 },
-          at = path and stat and app.last_turn(path, stat) or stat and stat.mtime.sec or 0,
+          at = path and stat and last_turn(path, stat) or stat and stat.mtime.sec or 0,
           note = vim.fn.fnamemodify(file, ":t:r"),
           folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
           session = meta.session,
@@ -6166,81 +5802,6 @@ local function notes_root()
   return vim.fs.root(dir, ".git") or dir
 end
 
--- Which ideas stay open in the Claude app. A phone copy lived only as long as
--- the Neovim that started it, and only a run ending in that Neovim started
--- one: after a restart no idea showed in the app until it ran again
--- (2026-12-07). Now the 10 ideas Claude worked on last (their transcript's
--- last message, app.last_turn, the order of <leader>ah) keep a copy, archived ones left out, so an
--- old idea I pick up again moves in and the one untouched longest moves out.
--- Each copy is a claude process of ~300 MB, and 46 ideas ran in two days, so
--- not all of them. Checked with the pending count (refresh_pending): on
--- startup, when a run ends and when a note is written (archiving writes it).
--- Only in a Neovim with a daily note open, another one (editing code) would
--- fight it over the copies. Quitting still stops them all: their note tools
--- talk to this Neovim's socket
-app.keep_max = 10
-
--- the idea of a scan_ideas item, its note loaded (not listed) when not open
-function app.idea_of(item)
-  local idea = ideas[item.session]
-  if idea and idea.buf and api.nvim_buf_is_valid(idea.buf) and api.nvim_buf_is_loaded(idea.buf) then
-    return idea
-  end
-  local buf = vim.fn.bufadd(item.file)
-  if not api.nvim_buf_is_loaded(buf) then
-    -- an existing swap file doesn't ask here, it loads anyway
-    pcall(vim.fn.bufload, buf)
-  end
-  local sec = api.nvim_buf_is_loaded(buf) and find_section(buf, item.session)
-  return sec and idea_for(buf, sec) or nil
-end
-
-function app.keep(items)
-  local daily = vim.iter(api.nvim_list_bufs()):any(function(buf)
-    return api.nvim_buf_is_loaded(buf) and moves.note_date(api.nvim_buf_get_name(buf)) ~= nil
-  end)
-  if not daily then
-    return
-  end
-  local keep, wanted = {}, {}
-  for _, item in ipairs(items) do -- newest first
-    if #keep == app.keep_max then
-      break
-    end
-    if not item.archived and session_exists(item.session) then
-      table.insert(keep, item)
-      wanted[item.session] = true
-    end
-  end
-  for session in pairs(phones) do
-    if not wanted[session] and ideas[session] and not ideas[session].job then
-      phone_stop(ideas[session])
-    end
-  end
-  local open = open_sessions()
-  for _, item in ipairs(keep) do
-    local idea = not phones[item.session] and app.idea_of(item)
-    -- a stopped idea gets its copy too (two stopped ideas were missing from
-    -- the app, 2026-12-07), but not in the seconds after I stop it: the end
-    -- of the run starts it then, unless I sent it again
-    local just_stopped = idea and idea.status == "stopped" and os.time() - (idea.finished or 0) < app.stop_grace
-    if idea and not idea.job and not just_stopped then
-      -- the first time, a copy left by a Neovim that didn't quit cleanly
-      -- (its note tools talk to a socket that's gone) is started again
-      local stray = open[item.session] and not app.strays_checked and stray_phone(item.session)
-      if stray then
-        phones[item.session] = { id = stray, waiting = {} }
-        phone_stop(idea, function()
-          phone_start(idea)
-        end)
-      elseif not open[item.session] then
-        phone_start(idea)
-      end
-    end
-  end
-  app.strays_checked = true
-end
-
 -- Counts the ideas whose last run ended pending (archived ones left out) and
 -- publishes it for the kitty tab. Runs on startup, when a run finishes and
 -- when a note is written (archiving writes too), a moment later so several
@@ -6260,7 +5821,6 @@ refresh_pending = function()
           count = count + 1
         end
       end
-      pcall(app.keep, items)
       -- the first count always goes out: kitty keeps the user vars of the
       -- last Neovim that ran in this window
       if count ~= pending_count or not published then
@@ -6612,30 +6172,6 @@ function M.setup()
           end
         end
       end
-      for session in pairs(phones) do
-        if ideas[session] then
-          pcall(app.sync, ideas[session], true)
-        end
-      end
-      local stops = {}
-      for _, copy in pairs(phones) do
-        if copy.id then
-          table.insert(stops, vim.system(phone_cmd({ "stop", copy.id }), { env = claude_env(), clear_env = true }))
-        end
-      end
-      for _, job in ipairs(stops) do
-        job:wait(3000)
-      end
-      local rms = {}
-      for _, copy in pairs(phones) do
-        if copy.id then
-          table.insert(rms, vim.system(phone_cmd({ "rm", copy.id }), { env = claude_env(), clear_env = true }))
-        end
-      end
-      for _, job in ipairs(rms) do
-        job:wait(3000)
-      end
-      phones = {}
       requests, unseen, unseen_title, queue = {}, nil, nil, {}
       pending_count = 0
       for _, idea in pairs(ideas) do
@@ -6659,9 +6195,6 @@ M._ideas = ideas
 M._requests = requests
 M._log_prompts = log_prompts
 M._idea_for = idea_for
-M._app_sync = function(idea, stopped)
-  return app.sync(idea, stopped)
-end
 M._conversations = conversations
 M._session_title = session_title
 M._open_sessions = open_sessions

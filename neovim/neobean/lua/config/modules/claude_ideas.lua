@@ -772,16 +772,43 @@ local function choose(o, done)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
 
+  -- the option the cursor is on (its label or its description lines), nil
+  -- in the question above them
+  local function option_at(row)
+    local at
+    for i = 1, #items do
+      if rows[i] <= row then
+        at = i
+      end
+    end
+    return at
+  end
   local function move(to)
     -- a question taller than the box opens with the cursor on its first line:
     -- the first j/k only goes down to the picked option
-    if api.nvim_win_get_cursor(win)[1] ~= rows[sel] then
+    if option_at(api.nvim_win_get_cursor(win)[1]) ~= sel then
       to = sel
     end
     sel = math.max(1, math.min(#items, to))
     draw()
     api.nvim_win_set_cursor(win, { rows[sel], 0 })
   end
+  -- a tap on the phone (mouse), a finger scroll, G or Ctrl-d move the cursor
+  -- without j/k: the option it lands on becomes the picked one, so Ctrl-s
+  -- sends the one › shows, not the first
+  local function follow_cursor()
+    if not api.nvim_win_is_valid(win) then
+      return
+    end
+    local cur = api.nvim_win_get_cursor(win)
+    local at = option_at(cur[1])
+    if at and at ~= sel then
+      sel = at
+      draw()
+      api.nvim_win_set_cursor(win, cur)
+    end
+  end
+  api.nvim_create_autocmd("CursorMoved", { buffer = buf, callback = follow_cursor })
   local function close()
     if api.nvim_win_is_valid(win) then
       api.nvim_win_close(win, true)
@@ -810,6 +837,7 @@ local function choose(o, done)
     end
   end
   local function pick()
+    follow_cursor()
     local item = items[sel]
     close()
     if item.custom then

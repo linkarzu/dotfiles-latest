@@ -27,7 +27,7 @@ export COLORTERM=truecolor
 
 # The notes Neovim: the claude ideas module listens on
 # /tmp/claude-ideas-<uid>/nvim-<pid>.sock, only in a Neovim with a daily note
-# open. Its own server socket is neobean.<pid>.0 in my temp folder (TMPDIR
+# open (from the moment the note opens, not only once an idea has run). Its own server socket is neobean.<pid>.0 in my temp folder (TMPDIR
 # isn't set over ssh, getconf finds it). The newest one when there are several.
 # Sets server and server_pid, empty when there's none
 tmp="$(getconf DARWIN_USER_TEMP_DIR)"

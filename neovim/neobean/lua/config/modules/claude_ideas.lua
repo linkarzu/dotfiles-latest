@@ -6035,6 +6035,37 @@ function M.setup()
   end
 
   local group = api.nvim_create_augroup("claude_ideas", { clear = true })
+  -- The socket also starts as soon as a daily note opens, not at the first
+  -- run: nvim-phone (scripts/macos/mac/nvim-phone.sh) finds the notes Neovim
+  -- by it, and right after a restart, before any run, the phone got "no
+  -- Neovim with a daily note open" and mosh closed
+  local daily_note = require("config.modules.daily_note")
+  local work_dir -- read_work_env_path runs a login zsh: once, and only if needed
+  api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    pattern = "*.md",
+    callback = function(ev)
+      if server then
+        return true -- deletes this autocmd
+      end
+      local path = vim.fs.normalize(api.nvim_buf_get_name(ev.buf))
+      if not vim.fn.fnamemodify(path, ":t"):match("^%d%d%d%d%-%d%d%-%d%d") then
+        return
+      end
+      local function under(dir)
+        return dir and vim.startswith(path, vim.fs.normalize(dir) .. "/")
+      end
+      if not under(daily_note.personal_dir) then
+        if work_dir == nil then
+          work_dir = daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false
+        end
+        if not under(work_dir or nil) then
+          return
+        end
+      end
+      start_server()
+    end,
+  })
   local pending = {}
   api.nvim_create_autocmd({ "BufWinEnter", "TextChanged", "InsertLeave" }, {
     group = group,

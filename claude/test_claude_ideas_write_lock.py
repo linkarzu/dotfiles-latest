@@ -44,6 +44,15 @@ class CommandSubstitution(unittest.TestCase):
         )
         self.assertFalse(takes_lock(command))
 
+    def test_quoted_assignment_with_spaces_reads(self):
+        # the Kovid idea waited again at 12:58 on this, after the $( ) fix
+        command = (
+            'A="$HOME/Library/Mobile Documents/com~apple~CloudDocs/obs-meeting-manager/scripted-videos"; '
+            'ls "$A"; ls "$A/kovid-kitty-protocols/anim"; head -60 "$A/kovid-kitty-protocols/anim/README.md"'
+        )
+        self.assertFalse(takes_lock(command))
+        self.assertTrue(takes_lock('X="a b" ./scripts/render.sh'))
+
     def test_backticks_and_process_substitution_read(self):
         self.assertFalse(takes_lock("V=`cat ~/x/y`; diff <(sort a/b) <(sort c/d)"))
 

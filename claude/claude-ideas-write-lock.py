@@ -75,8 +75,17 @@ WRITE_PATTERNS = [
 HARMLESS_REDIRECTS = re.compile(r"(\d?>>?|&>>?)\s*/dev/null|\d?>&\d|<<-?\s*['\"]?\w+['\"]?")
 
 
+# leading VAR=value words, a quoted value can hold spaces: in
+# A="$HOME/Library/Mobile Documents/x"; ls "$A" nothing runs before ls
+ASSIGNMENTS = re.compile(r"""^(\s*\w+=("[^"]*"|'[^']*'|[^\s"']+)*)+\s*""")
+
+
+def command_words(segment):
+    return ASSIGNMENTS.sub("", segment.strip().lstrip("({!")).split()
+
+
 def first_word(segment):
-    words = segment.strip().lstrip("({!").split()
+    words = command_words(segment)
     while words and (re.match(r"^\w+=", words[0]) or words[0] in WRAPPERS or words[0].startswith("-")):
         words.pop(0)
     return words[0] if words else ""
@@ -120,7 +129,7 @@ def inside(path, root):
 def program_words(segment):
     """The words naming what a segment runs (the command, an interpreter's
     script): a repo script that writes in ~/Documents doesn't write the repo"""
-    words = segment.strip().lstrip("({!").split()
+    words = command_words(segment)
     while words and (re.match(r"^\w+=", words[0]) or words[0] in WRAPPERS or words[0].startswith("-")):
         words.pop(0)
     if not words:

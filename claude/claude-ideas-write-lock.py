@@ -27,11 +27,20 @@ investigating and asking questions never wait.
   line) is taken over
 - Hooks have a timeout (3600 s in the settings), when a hook times out the
   tool runs anyway, so the wait gives up a bit before that and refuses the call
+- Inline Python (python3 -c "...", python3 - <<'EOF') is judged by its code,
+  see python_reads(): on 2026-12-09 the iPhone Shortcuts idea took
+  obs-meeting-manager's lock with a python3 -c that read a plist in /tmp, and
+  the Reddit post idea waited behind it on a python3 -c that read videos.json
+- A repo with its own writer lock (scripts/issue-workflow-lock.sh, which its
+  AGENTS.md has every session take before its first edit) is left to that lock:
+  this hook does nothing there, the two did the same job and this one also
+  caught reads
 
 Runs without CLAUDE_IDEAS_LOCK (any other Claude) do nothing.
 Standard library only, it runs with the system python3.
 """
 
+import ast
 import json
 import os
 import re
@@ -43,6 +52,8 @@ import tempfile
 import time
 
 LOCK = os.environ.get("CLAUDE_IDEAS_LOCK", "")
+# a repo's own writer lock: with it, this hook stays out of the way
+OWN_LOCK = "scripts/issue-workflow-lock.sh"
 TITLE = os.environ.get("CLAUDE_IDEAS_TITLE", "another idea")
 ROOT = os.environ.get("CLAUDE_IDEAS_ROOT", "")
 START_HEAD = os.environ.get("CLAUDE_IDEAS_HEAD", "")
@@ -240,6 +251,117 @@ def file_targets(words):
     return targets or None
 
 
+PYTHONS = re.compile(r"^python(3(\.\d+)?)?$")
+# modules that can write anything, or run what can
+PY_WRITE_MODULES = {
+    "subprocess", "shutil", "multiprocessing", "pty", "ctypes", "sqlite3", "dbm", "shelve",
+    "importlib", "runpy", "code", "venv", "ensurepip", "concurrent", "asyncio",
+}
+# methods and functions that change files, by their name. str.replace and
+# list.remove are everywhere, so those only count on os (os.replace, os.remove)
+PY_WRITE_CALLS = {
+    "write_text", "write_bytes", "unlink", "mkdir", "makedirs", "rmdir", "removedirs", "rename",
+    "renames", "touch", "symlink_to", "hardlink_to", "link_to", "chmod", "lchmod", "chown",
+    "lchown", "truncate", "utime", "symlink", "link", "mkfifo", "mknod", "system", "popen",
+    "startfile", "fork", "rmtree", "copyfile", "copytree", "savefig", "save", "to_csv", "to_json",
+    "to_excel", "to_parquet", "writestr", "extract", "extractall", "setxattr", "removexattr",
+}
+PY_WRITE_OS = {"remove", "replace", "write", "open", "fdopen", "posix_spawn", "posix_spawnp"}
+PY_DYNAMIC = {"exec", "eval", "compile", "__import__", "getattr", "setattr", "globals", "vars"}
+
+
+def python_code(words, bodies):
+    """The code an inline Python runs: python3 -c "code", or python3 - with a
+    heredoc. None for a script file, -m, or stdin from somewhere else"""
+    if not words or not PYTHONS.match(os.path.basename(words[0])):
+        return None
+    args = [a for a in words[1:] if not a.startswith("<<")]
+    while args:
+        arg = args.pop(0)
+        if arg == "-":
+            return bodies[0] if bodies else None
+        if not arg.startswith("-") or arg.startswith("-m"):
+            # a script file or a module
+            return None
+        if arg in ("-W", "-X"):
+            args = args[1:]
+        elif arg.startswith("-c") or (arg[1:].isalpha() and "c" in arg[1:]):
+            # -c code, -ccode, -Ic code
+            rest = arg[arg.index("c") + 1:]
+            return rest or (args[0] if args else None)
+    # python3 <<'EOF' with no argument reads the heredoc
+    return bodies[0] if bodies else None
+
+
+def write_mode(node, index=1):
+    """Whether an open() call's mode can write: w, a, x or +, or a mode it
+    can't read. index: where the mode is, 1 for open(path, mode), 0 for
+    Path(path).open(mode)"""
+    mode = node.args[index] if len(node.args) > index else None
+    for keyword in node.keywords:
+        if keyword.arg == "mode":
+            mode = keyword.value
+        elif keyword.arg is None:
+            return True
+    if mode is None:
+        return False
+    if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+        return bool(set(mode.value) & set("wax+"))
+    return True
+
+
+def python_reads(words, bodies):
+    """Whether an inline Python only reads files. Leans to no: code that
+    doesn't parse, imports outside the standard library (a repo module can
+    write) or a call that changes files, runs commands or runs code it builds"""
+    code = python_code(words, bodies)
+    if code is None:
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    stdlib = getattr(sys, "stdlib_module_names", None)
+    if not stdlib:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.ImportFrom) and (node.level or not node.module):
+                return False
+            names = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            for name in names:
+                top = name.split(".")[0]
+                if top not in stdlib or top in PY_WRITE_MODULES:
+                    return False
+        elif isinstance(node, ast.Attribute) and node.attr == "path" and \
+                isinstance(node.value, ast.Name) and node.value.id == "sys":
+            # sys.path changes can import repo modules
+            if isinstance(getattr(node, "ctx", None), ast.Store):
+                return False
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id in PY_DYNAMIC or func.id in PY_WRITE_CALLS:
+                    return False
+                if func.id == "open" and write_mode(node):
+                    return False
+            elif isinstance(func, ast.Attribute):
+                owner = func.value.id if isinstance(func.value, ast.Name) else ""
+                if func.attr in PY_WRITE_CALLS or func.attr.startswith(("exec", "spawn")):
+                    return False
+                if owner == "os" and func.attr in PY_WRITE_OS:
+                    return False
+                index = 1 if owner in ("io", "codecs", "builtins", "gzip", "bz2", "lzma") else 0
+                if func.attr == "open" and write_mode(node, index):
+                    return False
+                # sys.path.insert / append
+                if func.attr in ("insert", "append", "extend") and isinstance(func.value, ast.Attribute) \
+                        and func.value.attr == "path" and isinstance(func.value.value, ast.Name) \
+                        and func.value.value.id == "sys":
+                    return False
+    return True
+
+
 def resolve(path, cur):
     path = os.path.expanduser(path.strip("'\""))
     return os.path.realpath(os.path.join(cur, path))
@@ -368,6 +490,9 @@ def in_repo(event):
         if not segment_writes(bare):
             continue
         words = argv(segment)
+        # inline Python that only reads, wherever it runs
+        if python_reads(words, mine):
+            continue
         targets = file_targets(words)
         if targets is not None:
             if any(touches(t) for t in targets):
@@ -452,6 +577,8 @@ def changes_since_start():
 
 def main():
     if not LOCK:
+        return 0
+    if ROOT and os.path.isfile(os.path.join(os.path.expanduser(ROOT), OWN_LOCK)):
         return 0
     try:
         event = json.load(sys.stdin)

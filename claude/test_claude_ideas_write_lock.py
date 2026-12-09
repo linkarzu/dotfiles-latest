@@ -113,9 +113,76 @@ class OutsideTheRepo(unittest.TestCase):
 
     def test_folder_runs_still_count(self):
         # scripts, interpreters and git can write anything where they run
-        self.assertTrue(takes_lock("python3 - <<'EOF'\nimport json\nEOF"))
+        self.assertTrue(takes_lock("python3 - <<'EOF'\nimport subprocess\nEOF"))
+        self.assertTrue(takes_lock("python3 scripts/x.py --check"))
         self.assertTrue(takes_lock("cd /tmp && git -C " + REPO + " commit -m x"))
         self.assertFalse(takes_lock("cd ~/Documents && python3 - <<'EOF'\nprint(1)\nEOF"))
+
+
+class InlinePython(unittest.TestCase):
+    """2026-12-09: inline Python that only read took the lock, and another idea
+    waited behind it"""
+
+    def test_reads_plist_in_tmp(self):
+        # the iPhone Shortcuts idea took obs-meeting-manager's lock at 10:51 with this
+        command = (
+            "sqlite3 \"file:$HOME/Library/Shortcuts/Shortcuts.sqlite?mode=ro\" \"select 1;\"; "
+            "for n in 'Capture idea' 'Dictate'; do python3 -I -c \"\nimport plistlib,sys\n"
+            "a=plistlib.load(open(sys.argv[1],'rb'))\nprint(sys.argv[1], len(a))\" \"/tmp/sc/cur-$n.plist\"; done"
+        )
+        self.assertFalse(takes_lock(command))
+
+    def test_reads_json_in_repo(self):
+        # the Reddit post idea waited on this behind the iPhone idea
+        command = (
+            "python3 -c \"\nimport json;d=json.load(open('.claude/skills/scripted-video/videos.json'))\n"
+            "v=d['videos'] if isinstance(d,dict) else d\nfor x in v:\n  if 'kovid' in json.dumps(x): "
+            "print(json.dumps(x,indent=1))\n\"; cat ~/Documents/youtube/x.md"
+        )
+        self.assertFalse(takes_lock(command))
+
+    def test_heredoc_that_reads(self):
+        self.assertFalse(takes_lock("python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF"))
+        self.assertFalse(takes_lock("python3 <<'EOF'\nfrom pathlib import Path\nprint(Path('a').read_text())\nEOF"))
+
+    def test_writes_still_count(self):
+        for code in [
+            "open('x', 'w').write('1')",
+            "open('x', mode='a')",
+            "from pathlib import Path; Path('x').write_text('1')",
+            "import os; os.remove('x')",
+            "import os; os.makedirs('a/b')",
+            "import shutil",
+            "import subprocess; subprocess.run(['git', 'commit'])",
+            "import meeting_manager",
+            "from . import x",
+            "import sys; sys.path.insert(0, 'py')",
+            "exec('x')",
+            "open(p, m)",
+            "Path('x').open('wb')",
+            "print(1",
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(takes_lock('python3 -c "' + code + '"'))
+        self.assertTrue(takes_lock("python3 - <<'EOF'\nopen('x','w')\nEOF"))
+        self.assertTrue(takes_lock("python3 -m json.tool a.json"))
+        self.assertTrue(takes_lock("cat x.py | python3 -"))
+
+
+class OwnLock(unittest.TestCase):
+    """A repo with scripts/issue-workflow-lock.sh is left to its own lock"""
+
+    def test_hook_does_nothing(self):
+        import io
+        import sys
+        old = (lock.LOCK, sys.stdin)
+        lock.LOCK = "/nonexistent/lock"
+        sys.stdin = io.StringIO('{"tool_name": "Edit", "tool_input": {"file_path": "' + REPO + '/x"}}')
+        try:
+            self.assertEqual(lock.main(), 0)
+        finally:
+            lock.LOCK, sys.stdin = old
+        self.assertTrue(os.path.isfile(os.path.join(REPO, lock.OWN_LOCK)))
 
 
 if __name__ == "__main__":

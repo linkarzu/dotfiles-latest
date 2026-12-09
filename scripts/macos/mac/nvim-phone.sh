@@ -15,8 +15,11 @@
 # phone is attached the Mac's Neovim uses the phone's (smaller) size
 #
 # When the Mac's Neovim quits (a restart), nvim-phone waits for the next one
-# with a daily note open and attaches to it, so the phone doesn't get stuck on
-# "mosh: Last contact ...". Ctrl-C while it waits leaves
+# with a daily note open in the same folder and attaches to it, so the phone
+# doesn't get stuck on "mosh: Last contact ...". Ctrl-C while it waits leaves.
+# Same folder because the work notes Neovim has a daily note open too: right
+# after a restart the new Neovim isn't listening yet, and the phone attached to
+# the work one instead
 #
 # Linked as ~/.local/bin/nvim-phone
 
@@ -29,17 +32,22 @@ export COLORTERM=truecolor
 # /tmp/claude-ideas-<uid>/nvim-<pid>.sock, only in a Neovim with a daily note
 # open (from the moment the note opens, not only once an idea has run). Its own server socket is neobean.<pid>.0 in my temp folder (TMPDIR
 # isn't set over ssh, getconf finds it). The newest one when there are several.
-# Sets server and server_pid, empty when there's none
+# With a folder, only a Neovim working in it (the notes folder it was opened
+# in). Sets server and server_pid, empty when there's none
 tmp="$(getconf DARWIN_USER_TEMP_DIR)"
+nvim_folder() {
+  lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+}
 find_server() {
   server=""
   server_pid=""
-  local newest=0 ideas pid sock started
+  local folder="$1" newest=0 ideas pid sock started
   for ideas in /tmp/claude-ideas-"$(id -u)"/nvim-*.sock; do
     [ -S "$ideas" ] || continue
     pid="${ideas##*/nvim-}"
     pid="${pid%.sock}"
     kill -0 "$pid" 2>/dev/null || continue
+    [ -z "$folder" ] || [ "$(nvim_folder "$pid")" = "$folder" ] || continue
     for sock in "$tmp"nvim."$USER"/*/neobean."$pid".0; do
       [ -S "$sock" ] || continue
       started=$(stat -f %m "$sock")
@@ -59,6 +67,8 @@ if [ -z "$server" ]; then
 fi
 
 while :; do
+  # Its folder now, while it runs: after it quits lsof can't tell
+  folder="$(nvim_folder "$server_pid")"
   nvim --server "$server" --remote-ui
 
   # :detach leaves that Neovim running: done. When it quit instead, wait for
@@ -71,8 +81,8 @@ while :; do
 
   printf '\033[?1049l\033[2J\033[H'
   echo "nvim-phone: the Mac's Neovim closed, waiting for the next one with a"
-  echo "daily note open (Ctrl-C to leave)"
-  while find_server; [ -z "$server" ]; do
+  echo "daily note open in ${folder:-any folder} (Ctrl-C to leave)"
+  while find_server "$folder"; [ -z "$server" ]; do
     sleep 1
   done
 done

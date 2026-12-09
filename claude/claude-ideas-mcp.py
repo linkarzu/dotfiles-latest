@@ -31,7 +31,13 @@ IDEA = os.environ.get("CLAUDE_IDEAS_IDEA", "")
 QUESTION_SCHEMA = {
     "type": "object",
     "properties": {
-        "question": {"type": "string", "description": "The full question, ending with a question mark"},
+        "question": {
+            "type": "string",
+            "description": (
+                "The full question, ending with a question mark. Markdown, shown in color: steps as"
+                " - bullets (nested two spaces when needed), names, values and buttons in `inline code`"
+            ),
+        },
         "header": {"type": "string", "description": "Very short label, at most 12 characters"},
         "options": {
             "type": "array",

@@ -580,6 +580,95 @@ local function wrap(text, width, indent)
   return out
 end
 
+-- A question's text as Markdown, the way Claude is told to write steps: a
+-- bullet's wrapped lines hang under its text and keep its indent (wrap()
+-- squeezed it to one space, so nested steps all read as one), a `code`
+-- span never breaks across lines. Returns the lines and their marks for
+-- md_marks: `code` and **bold** in the note's colors with the backticks and
+-- stars hidden, the bullet markers colored
+local function md_wrap(text, width)
+  local out, marks = {}, {}
+  local function scan(line)
+    local row = #out - 1
+    local s = 1
+    while true do
+      local a, b = line:find("`[^`]+`", s)
+      if not a then
+        break
+      end
+      table.insert(marks, { row, a, b - 1, "@markup.raw.markdown_inline" })
+      table.insert(marks, { row, a - 1, a, conceal = true })
+      table.insert(marks, { row, b - 1, b, conceal = true })
+      s = b + 1
+    end
+    s = 1
+    while true do
+      local a, b = line:find("%*%*[^*`]+%*%*", s)
+      if not a then
+        break
+      end
+      table.insert(marks, { row, a + 1, b - 2, "@markup.strong" })
+      table.insert(marks, { row, a - 1, a + 1, conceal = true })
+      table.insert(marks, { row, b - 2, b, conceal = true })
+      s = b + 1
+    end
+  end
+  local dw = vim.fn.strdisplaywidth
+  for _, para in ipairs(vim.split(text or "", "\n", { plain = true })) do
+    local lead = para:match("^%s*"):gsub("\t", "  ")
+    local body = vim.trim(para)
+    local marker = body:match("^[-*+] ") or body:match("^%d+[.)] ") or ""
+    -- the words, a `code span` with spaces kept as one
+    local tokens, open = {}, false
+    for word in body:sub(#marker + 1):gmatch("%S+") do
+      if open then
+        tokens[#tokens] = tokens[#tokens] .. " " .. word
+      else
+        table.insert(tokens, word)
+      end
+      if select(2, word:gsub("`", "")) % 2 == 1 then
+        open = not open
+      end
+    end
+    local prefix = " " .. lead .. marker
+    if marker ~= "" then
+      table.insert(marks, { #out, #prefix - #marker, #prefix - 1, "@markup.list" })
+    end
+    local hang = " " .. lead .. string.rep(" ", #marker)
+    local line, empty = prefix, true
+    for _, tok in ipairs(tokens) do
+      if not empty and dw(line) + 1 + dw(tok) > width then
+        table.insert(out, line)
+        scan(line)
+        line, empty = hang, true
+      end
+      line = line .. (empty and "" or " ") .. tok
+      empty = false
+    end
+    table.insert(out, line)
+    scan(line)
+  end
+  return out, marks
+end
+
+-- md_wrap's marks on buf, its lines starting at row 0. The window needs
+-- conceallevel 2 to hide the backticks
+local function md_marks(buf, ns, marks)
+  for _, m in ipairs(marks) do
+    pcall(api.nvim_buf_set_extmark, buf, ns, m[1], m[2], {
+      end_col = m[3],
+      hl_group = m[4],
+      conceal = m.conceal and "" or nil,
+    })
+  end
+end
+
+-- the box hides md_wrap's backticks and stars, also on the cursor line
+local function md_conceal(win)
+  vim.wo[win].conceallevel = 2
+  vim.wo[win].concealcursor = "nvic"
+end
+
 -- A rounded box centered over the whole editor, or with its top at row
 local function open_box(buf, width, height, title, footer, row)
   box_win = require("config.modules.float_keys").open(buf, true, {
@@ -600,10 +689,16 @@ end
 
 -- A box to write my own answer in, as long as I want: the question on top,
 -- an editor under it that starts in insert mode. Ctrl-s sends, q in normal
--- mode cancels. done(text) or done(nil) when cancelled
-local function write_answer(title, question, done, cancel_hint)
+-- mode cancels. done(text) or done(nil) when cancelled. plain: the question
+-- isn't Markdown (a permission request's command)
+local function write_answer(title, question, done, cancel_hint, plain)
   local width = math.min(72, vim.o.columns - 8)
-  local qlines = wrap(question or "", width - 2, " ")
+  local qlines, qmarks
+  if plain then
+    qlines, qmarks = wrap(question or "", width - 2, " "), {}
+  else
+    qlines, qmarks = md_wrap(question, width - 2)
+  end
   local qheight = math.min(#qlines, math.max(3, vim.o.lines - 20))
   local eheight = math.max(5, math.min(12, vim.o.lines - qheight - 10))
   local top = math.max(1, math.floor((vim.o.lines - (qheight + eheight + 4)) / 2) - 1)
@@ -612,6 +707,7 @@ local function write_answer(title, question, done, cancel_hint)
   local qbuf = api.nvim_create_buf(false, true)
   vim.bo[qbuf].bufhidden = "wipe"
   api.nvim_buf_set_lines(qbuf, 0, -1, false, qlines)
+  md_marks(qbuf, ns_status, qmarks)
   vim.bo[qbuf].modifiable = false
   local qwin = api.nvim_open_win(qbuf, false, {
     relative = "editor",
@@ -626,6 +722,7 @@ local function write_answer(title, question, done, cancel_hint)
     focusable = false,
   })
   vim.wo[qwin].wrap = false
+  md_conceal(qwin)
 
   local ebuf = api.nvim_create_buf(false, true)
   vim.bo[ebuf].bufhidden = "wipe"
@@ -686,7 +783,7 @@ end
 
 -- A box with a text and options, opened over the whole editor
 -- o = { title, text, options = { { label, description } }, multi, custom,
--- on_goto }; done(nil) when closed for later, { label } / { labels } /
+-- on_goto, plain }; o.text is Markdown unless plain; done(nil) when closed for later, { label } / { labels } /
 -- { custom = text } when answered
 local function choose(o, done)
   local items = vim.deepcopy(o.options)
@@ -702,8 +799,12 @@ local function choose(o, done)
   vim.bo[buf].filetype = "claude_ideas_box"
 
   local function draw()
-    local lines, desc = {}, {}
-    vim.list_extend(lines, wrap(o.text, width - 2, " "))
+    local lines, desc, marks = {}, {}, {}
+    if o.plain then
+      vim.list_extend(lines, wrap(o.text, width - 2, " "))
+    else
+      lines, marks = md_wrap(o.text, width - 2)
+    end
     table.insert(lines, "")
     for i, item in ipairs(items) do
       local box = (o.multi and not item.custom) and (picked[i] and "[x] " or "[ ] ") or ""
@@ -723,6 +824,7 @@ local function choose(o, done)
     for row in pairs(desc) do
       api.nvim_buf_set_extmark(buf, ns_status, row - 1, 0, { line_hl_group = "Comment" })
     end
+    md_marks(buf, ns_status, marks)
     return #lines
   end
 
@@ -771,6 +873,7 @@ local function choose(o, done)
   local win = open_box(buf, width, height, o.title, footer, row)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
+  md_conceal(win)
 
   -- the option the cursor is on (its label or its description lines), nil
   -- in the question above them
@@ -848,7 +951,7 @@ local function choose(o, done)
           -- cancelled: back to the options, the question still waits
           choose(o, done)
         end
-      end)
+      end, nil, o.plain)
     elseif o.multi then
       local labels = {}
       for i, it in ipairs(items) do
@@ -1160,6 +1263,8 @@ local function open_request(req, auto)
     choose({
       title = idea.title,
       text = describe_permission(req.params),
+      -- a command, not Markdown: its backticks and ** stay as they are
+      plain = true,
       options = {
         { label = "Allow", description = "Run it this once" },
         { label = "Deny", description = "Claude gets told you said no" },
@@ -1862,6 +1967,11 @@ local function system_prompt(idea)
       .. " (AskUserQuestion is not available). Ask one question at a time. If it times out, the question"
       .. " stays open in Neovim and the user's answer comes as your next run: end with Result: Pending,"
       .. " no need to ask for a new @cl; line.",
+    "- Write an ask_user question so it's easy to follow: one short line saying what it's about, then"
+      .. " the steps as - bullets, one action each, details nested two spaces under the step they belong"
+      .. " to, and the question itself last on its own line. Put names the user types, taps or reads"
+      .. " (buttons, menu items, settings, variables, files, commands, values) in `inline code`, and"
+      .. " **bold** only the one thing not to miss. The box shows that Markdown in color.",
     "- Before you write or copy a draft, outline or script, restructure a section, or change code,"
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",

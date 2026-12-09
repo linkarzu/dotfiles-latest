@@ -720,13 +720,29 @@ vim.api.nvim_create_autocmd("RecordingLeave", {
   end,
 })
 
--- Yank to the iPhone clipboard while the phone is attached (nvim-phone,
+-- The iPhone clipboard while the phone is attached (nvim-phone,
 -- scripts/macos/mac/nvim-phone.sh). The phone is a second screen on this same
--- Neovim, so a yank goes to the Mac's clipboard (pbcopy) only. While more than
--- one screen is attached, a yank to the system clipboard (y with
--- clipboard=unnamedplus, "+y, <leader>y, a mouse select) also goes out as
--- OSC 52 to the screens' terminals: Blink Shell puts it on the iPhone
--- clipboard (mosh passes it along). The Mac's terminal gets it too, same text
+-- Neovim, so a yank or gx only reach the Mac (pbcopy, open). While more than
+-- one screen is attached, to_phone_clipboard sends text out as OSC 52 to the
+-- screens' terminals: Blink Shell puts it on the iPhone clipboard (mosh passes
+-- it along). The Mac's terminal gets it too, same text. Returns false when only
+-- one screen is attached
+local function to_phone_clipboard(text)
+  local ttys = 0
+  for _, ui in ipairs(vim.api.nvim_list_uis()) do
+    if ui.stdout_tty then
+      ttys = ttys + 1
+    end
+  end
+  if ttys < 2 then
+    return false
+  end
+  vim.api.nvim_ui_send(string.format("\027]52;c;%s\027\\", vim.base64.encode(text)))
+  return true
+end
+
+-- A yank to the system clipboard (y with clipboard=unnamedplus, "+y,
+-- <leader>y, a mouse select) also goes to the iPhone clipboard
 vim.api.nvim_create_autocmd("TextYankPost", {
   group = augroup("yank_to_phone"),
   callback = function()
@@ -740,19 +756,23 @@ vim.api.nvim_create_autocmd("TextYankPost", {
     if not to_clipboard then
       return
     end
-    local ttys = 0
-    for _, ui in ipairs(vim.api.nvim_list_uis()) do
-      if ui.stdout_tty then
-        ttys = ttys + 1
-      end
-    end
-    if ttys < 2 then
-      return
-    end
     local text = table.concat(ev.regcontents, "\n")
     if ev.regtype == "V" then
       text = text .. "\n"
     end
-    vim.api.nvim_ui_send(string.format("\027]52;c;%s\027\\", vim.base64.encode(text)))
+    to_phone_clipboard(text)
   end,
 })
+
+-- gx (and anything else that opens a link with vim.ui.open) still opens it on
+-- the Mac, and the link also goes to the iPhone clipboard, so on the phone it's
+-- gx, then Paste and Go in Safari. Neovim can't tell which screen pressed gx
+-- and the phone stays attached, so it's both every time. Links only (a
+-- scheme://), not file paths
+local ui_open = vim.ui.open
+vim.ui.open = function(path, ...)
+  if type(path) == "string" and path:match("^%a[%w+.-]*://") and to_phone_clipboard(path) then
+    vim.api.nvim_echo({ { "Link also on the iPhone clipboard: " .. path } }, false, {})
+  end
+  return ui_open(path, ...)
+end

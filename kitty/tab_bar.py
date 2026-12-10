@@ -73,9 +73,10 @@ def agent_dot(tab_id: int, fmt) -> str:
 # claude_ideas_pending user var neobean's claude_ideas.lua sets on Neovim's
 # window, drawn as a filled circle with the number in it (❷, one cell, the
 # size of the status dot) in yellow, after the status dot on Neovim's tab,
-# a space on each side. Unicode has them up to 20, past
-# that it's the plain number. A block or pill background was too big for the
-# tab. Yellow is linkarzu_color12 (DiagnosticWarn in
+# a space on each side. Up to 9, from 10 it's the plain number in yellow:
+# ⓫ to ⓴ aren't in JetBrainsMono, the fallback font squeezed the two digits
+# into one cell and they couldn't be read. A block or pill background was too
+# big for the tab. Yellow is linkarzu_color12 (DiagnosticWarn in
 # Neovim), read from the active
 # colorscheme since kitty's own yellow slot (color3) is linkarzu_color05,
 # a lime. Read again only when the colorscheme file changes
@@ -108,13 +109,8 @@ def pending_circle(tab_id: int, fmt) -> str:
             pass
     if not count:
         return ""
-    # ❶ to ❿ (U+2776), ⓫ to ⓴ (U+24EB)
-    if count <= 10:
-        glyph = chr(0x2775 + count)
-    elif count <= 20:
-        glyph = chr(0x24EB + count - 11)
-    else:
-        glyph = str(count)
+    # ❶ to ❾ (U+2776), two digits in one cell are too small to read
+    glyph = chr(0x2775 + count) if count <= 9 else str(count)
     return f"{getattr(fmt.fg, yellow())}{glyph}{fmt.fg.tab} "
 
 

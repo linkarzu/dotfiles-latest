@@ -24,17 +24,35 @@ return {
       -- Harper's message is left out on a Claude idea heading in a note and on
       -- a blank line: a folded idea shows its folder and status on the blank
       -- line above the next heading, and that heading's Harper text covered
-      -- it. The squiggles still mark the words, <leader>aS still fixes them
+      -- it. The squiggles still mark the words, <leader>aS still fixes them.
+      -- Two rows are checked: the one Harper reported (d.lnum) and the one
+      -- Neovim draws the text on, a mark that follows edits (get_logical_pos
+      -- in vim/diagnostic.lua). An edit while Harper checks the note, or an
+      -- answer for the note as it was a line ago, puts them a row apart:
+      -- 2026-12-10 the Blink heading's 'gx' message sat on the gap line above
+      -- it, over the folded Kovid idea's status, because d.lnum was the
+      -- heading's row before the shift, a line of the idea above
       virtual_text = {
         format = function(d)
           if d.source == "Harper" and d.bufnr and vim.api.nvim_buf_is_valid(d.bufnr) then
-            local line = vim.api.nvim_buf_get_lines(d.bufnr, d.lnum, d.lnum + 1, false)[1]
-            if not line or not line:find("%S") then
-              return nil
+            local rows = { d.lnum }
+            local ns = d._extmark_id and d.namespace and vim.diagnostic.get_namespace(d.namespace)
+            local loc = ns and ns.user_data and ns.user_data.location_ns
+            if loc then
+              local pos = vim.api.nvim_buf_get_extmark_by_id(d.bufnr, loc, d._extmark_id, {})
+              if pos[1] and pos[1] ~= d.lnum then
+                table.insert(rows, pos[1])
+              end
             end
             local ideas = package.loaded["config.modules.claude_ideas"]
-            if ideas and ideas.idea_heading and line:match("^##%s") and ideas.idea_heading(d.bufnr, d.lnum) then
-              return nil
+            for _, row in ipairs(rows) do
+              local line = vim.api.nvim_buf_get_lines(d.bufnr, row, row + 1, false)[1]
+              if not line or not line:find("%S") then
+                return nil
+              end
+              if ideas and ideas.idea_heading and line:match("^##%s") and ideas.idea_heading(d.bufnr, row) then
+                return nil
+              end
             end
           end
           return d.message

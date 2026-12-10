@@ -3305,19 +3305,39 @@ M._idea_for = idea_for
 -- (any level, a follow-up can be newer than the entries above it) gives the
 -- time, and a result that starts with "Pending:" shows as pending
 -- The newest entry with a "→ result" in the lines under a "### Claude log":
--- { hh, mm, summary }, nil when no run has finished. Two top-level entries go
--- by their place (the top one in a log=newest log, newest_first, the bottom
--- one otherwise), since the time has no day: Meeting Manager's "Scheduled
--- with <leader>mys" entry the morning after a run that ended "Pending:" in the
--- evening must still win. A follow-up goes by its time
+-- { hh, mm, summary }, nil when no run has finished. An entry's day is the
+-- "- YYYY-MM-DD" day line above it (entries above the first day line, or in a
+-- log without any, take the first one's day). Two top-level entries on the
+-- same day go by their place (the top one in a log=newest log, newest_first,
+-- the bottom one otherwise): Meeting Manager's "Scheduled with <leader>mys"
+-- entry the morning after a run that ended "Pending:" in the evening must
+-- still win. Everything else goes by day and time. A follow-up sits under the
+-- entry it answers, after the ones before it, so one whose time is earlier
+-- than the entry above it in that thread ran on a later day (2026-12-10: a
+-- "10:50 continue → Video public" under a run from the evening before lost to
+-- that run's "21:40 → Pending:" follow-up, and so did "Marked done with K")
 local function newest_result(log_lines, newest_first)
+  local function day_number(day)
+    local y, m, d = day:match("^(%d+)%-(%d+)%-(%d+)$")
+    return math.floor(os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 }) / 86400)
+  end
+  local day = 0
+  for _, line in ipairs(log_lines) do
+    local found = moves.parse_day(line)
+    if found then
+      day = day_number(found)
+      break
+    end
+  end
   local best
   local item
+  -- when the thread's last entry ran, a follow-up can't be older
+  local thread = 0
   local function newer(a, b)
-    if a.top and b.top then
+    if a.top and b.top and a.day == b.day then
       return not newest_first
     end
-    return a.time > b.time
+    return a.stamp > b.stamp
   end
   local function close()
     if item and item.text:find("→", 1, true) and (not best or newer(item, best)) then
@@ -3326,20 +3346,33 @@ local function newest_result(log_lines, newest_first)
   end
   for _, line in ipairs(log_lines) do
     local indent, hh, mm, rest = line:match("^(%s*)[-*+]%s+(%d%d?):(%d%d)%s+(.*)$")
+    local day_line = not hh and moves.parse_day(line)
     if hh then
       close()
+      local top = indent == ""
+      local stamp = day * 1440 + tonumber(hh) * 60 + tonumber(mm)
+      if not top then
+        while stamp < thread do
+          stamp = stamp + 1440
+        end
+      end
+      thread = stamp
       item = {
-        time = tonumber(hh) * 60 + tonumber(mm),
+        stamp = stamp,
+        day = day,
         hh = tonumber(hh),
         mm = tonumber(mm),
         text = rest,
-        top = indent == "",
+        top = top,
       }
     elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
       item.text = item.text .. " " .. vim.trim(line)
     else
       close()
       item = nil
+      if day_line then
+        day = day_number(day_line)
+      end
     end
   end
   close()
@@ -6504,6 +6537,7 @@ M._handlers = handlers
 M._ideas = ideas
 M._requests = requests
 M._log_prompts = log_prompts
+M._newest_result = newest_result
 M._idea_for = idea_for
 M._conversations = conversations
 M._session_title = session_title

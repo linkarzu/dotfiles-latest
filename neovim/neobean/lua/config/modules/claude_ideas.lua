@@ -63,7 +63,9 @@
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
 -- - K anywhere in an idea shows what it waits on and its last answer, with
---   r reply, C continue and D mark done (see "K: the idea box")
+--   r reply, C continue, D mark done and N a new idea linking it (see
+--   "K: the idea box"). N in the answer box too, to start a new conversation
+--   from an answer with this one as its context instead of replying with r
 
 local M = {}
 
@@ -1094,7 +1096,7 @@ end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
 -- o = { title, text, on_goto, on_close, on_reply, guard, idea, asked, keys }
--- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D)
+-- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D, N)
 -- with o.idea its heading and what I asked (o.asked) go on top, box_header
 local function show_text(o)
   local width = math.min(90, vim.o.columns - 8)
@@ -1182,11 +1184,12 @@ local function goto_idea(idea)
     if api.nvim_win_get_buf(win) == idea.buf then
       api.nvim_set_current_win(win)
       api.nvim_win_set_cursor(win, { row + 1, 0 })
-      return
+      return true
     end
   end
   api.nvim_set_current_buf(idea.buf)
   api.nvim_win_set_cursor(0, { row + 1, 0 })
+  return true
 end
 
 local function describe_permission(params)
@@ -1459,6 +1462,18 @@ local function show_result(idea, auto)
         end
       end, "cancels")
     end,
+    keys = {
+      {
+        "N",
+        "new linked",
+        -- N: a new idea linking this one as context, <leader>aN from its H2
+        function()
+          if goto_idea(idea) then
+            M.new_linked()
+          end
+        end,
+      },
+    },
     -- lualine stops showing it as done once I closed the box
     on_close = function()
       last.seen = true
@@ -6549,6 +6564,8 @@ end
 --   its Claude log, the way <leader>mys settles one, so ◷ pending,
 --   <leader>ap and the kitty count clear. u in the note takes it back.
 --   Uppercase both, a stray c or d in the box does nothing
+-- - N starts a new idea with this one linked as context, like <leader>aN
+--   (also while it works, and in the answer box)
 -- Returns false when the cursor isn't in an idea, K falls back to the hover
 function M.idea_box()
   local buf = api.nvim_get_current_buf()
@@ -6683,7 +6700,18 @@ function M.idea_box()
         end
       end, "cancels")
     end,
-    keys = idea.job and {} or { { "C", "continue", continue }, { "D", "done", mark_done } },
+    keys = vim.list_extend(idea.job and {} or { { "C", "continue", continue }, { "D", "done", mark_done } }, {
+      {
+        "N",
+        "new linked",
+        -- N: a new idea linking this one as context, <leader>aN from its H2
+        function()
+          if goto_idea(idea) then
+            M.new_linked()
+          end
+        end,
+      },
+    }),
   })
   return true
 end

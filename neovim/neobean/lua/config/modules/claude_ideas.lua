@@ -42,7 +42,7 @@
 -- - Claude can rename its own heading when I ask it to (the hidden line and
 --   the head extmark keep the idea attached)
 -- - Work happens in today's daily note: an idea I summon in another day's
---   (or unarchive, or reply to with r in its answer box) moves to the end of
+--   (or unarchive, or reply to with R in its answer box) moves to the end of
 --   today's first, and the note it left
 --   gets a "## Claude moved" link to it (moves.leave_link). Its hidden line
 --   keeps started=<day it began>, <leader>ah shows it, and once it runs on
@@ -63,9 +63,13 @@
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
 -- - K anywhere in an idea shows what it waits on and its last answer, with
---   r reply, C continue, D mark done and N a new idea linking it (see
+--   R reply, C continue, D mark done and N a new idea linking it (see
 --   "K: the idea box"). N in the answer box too, to start a new conversation
---   from an answer with this one as its context instead of replying with r
+--   from an answer with this one as its context instead of replying with R.
+--   Uppercase like C and D, so a stray r does nothing
+-- - R in a question box opens "Type my own answer…" (the last option,
+--   whatever its number) in one key, in a permission box "Deny and tell
+--   Claude why…"
 
 local M = {}
 
@@ -822,7 +826,8 @@ end
 
 -- A box with a text and options, opened over the whole editor
 -- o = { title, text, options = { { label, description } }, multi, custom,
--- on_goto, plain, idea, asked }; o.text is Markdown unless plain; with
+-- on_goto, plain, idea, asked, custom_hint }; o.text is Markdown unless
+-- plain; R opens o.custom (custom_hint names it in the footer); with
 -- o.idea its heading and what I asked (o.asked) go on top, box_header;
 -- done(nil) when closed for later, { label } / { labels } / { custom = text }
 -- when answered
@@ -884,6 +889,9 @@ local function choose(o, done)
   -- I was typing would take the Enter I meant for the note as an answer
   local footer = o.multi and " j/k move · Space toggle · Ctrl-s send · q later "
     or " j/k move · Ctrl-s pick · q later "
+  if o.custom then
+    footer = footer:gsub(" $", " · R " .. (o.custom_hint or "own answer") .. " ")
+  end
   if o.on_goto then
     footer = footer:gsub(" $", " · g heading ")
   end
@@ -1069,6 +1077,15 @@ local function choose(o, done)
     end)
   end
   map("<C-s>", pick)
+  -- R writes my own answer whatever number its option has (the last one):
+  -- the one I pick most, and one key on the phone too
+  if o.custom then
+    map("R", function()
+      sel = #items
+      api.nvim_win_set_cursor(win, { rows[sel], 0 })
+      pick()
+    end)
+  end
   -- Enter does nothing here
   map("<CR>", function() end)
   for _, lhs in ipairs({ "q", "<Esc>" }) do
@@ -1117,7 +1134,7 @@ local function show_text(o)
     height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width))
   end
   -- gh, a plain g would block gg
-  local footer = (o.on_reply and " r reply ·" or "")
+  local footer = (o.on_reply and " R reply ·" or "")
   for _, k in ipairs(o.keys or {}) do
     footer = footer .. " " .. k[1] .. " " .. k[2] .. " ·"
   end
@@ -1147,7 +1164,8 @@ local function show_text(o)
     end, { buffer = buf, nowait = true })
   end
   if o.on_reply then
-    vim.keymap.set("n", "r", function()
+    -- uppercase like the K box's C and D, so a stray r does nothing
+    vim.keymap.set("n", "R", function()
       if close() then
         o.on_reply()
       end
@@ -1342,6 +1360,7 @@ local function open_request(req, auto)
         { label = "Deny", description = "Claude gets told you said no" },
       },
       custom = "Deny and tell Claude why…",
+      custom_hint = "deny why",
       on_goto = on_goto,
       guard = auto,
     }, function(answer)
@@ -1414,7 +1433,7 @@ local function open_request(req, auto)
 end
 
 -- With no question waiting it shows Claude's last answer again (M.result),
--- so I can still reply in the box with r after closing it
+-- so I can still reply in the box with R after closing it
 function M.answer()
   acknowledge()
   if #requests == 0 then
@@ -6555,7 +6574,7 @@ end
 -- preview) shows what it waits on: why it's pending (its "Result: Pending:"
 -- reason, or the run that died or I stopped), a question still waiting, the
 -- @cl; lines not sent yet, and Claude's last answer under them.
--- - r replies: answers the waiting question, or writes a follow-up @cl; line
+-- - R replies: answers the waiting question, or writes a follow-up @cl; line
 --   that goes out right away, like r in the answer box
 -- - C continues: sends the lines not sent yet (a run that died or I stopped,
 --   like <leader>aa), or adds a "continue" follow-up and runs it (Neovim quit

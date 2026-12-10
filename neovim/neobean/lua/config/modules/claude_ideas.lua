@@ -35,8 +35,8 @@
 --   overnight) stays: its box says "run ended", and answering it sends the
 --   answer to the idea as a follow-up @cl; line, a new run of the same
 --   conversation. A new run of the idea drops it (Claude asks again there)
---   When the run changed the note or files, a pane above a question shows
---   the diff (run_changes): Ctrl-d/Ctrl-u scroll it, Tab goes into it.
+--   When the run changed the note or files, V in a question shows the diff
+--   (run_changes) in delta, side by side, full screen; q goes back to it.
 --   The kitty tab shows the same dots as Claude tabs, through the
 --   claude_ideas_* user vars that kitty/tab_bar.py reads
 -- - Claude can rename its own heading when I ask it to (the hidden line and
@@ -896,40 +896,17 @@ local function choose(o, done)
     footer = footer:gsub(" $", " · g heading ")
   end
 
-  -- what the question is about (o.preview, a diff of the run's changes) in a
-  -- pane above the box: Ctrl-d/Ctrl-u scroll it from here, Tab goes into it
-  -- and back. Both are centered as one block
-  local preview = o.preview and o.preview()
-  local pane, row
-  if preview and #preview > 0 then
-    local pwidth = math.min(110, vim.o.columns - 8)
-    local qheight = math.min(height, math.floor(vim.o.lines / 2) - 2)
-    local pheight = math.max(3, math.min(#preview, vim.o.lines - qheight - 8))
-    local top = math.max(0, math.floor((vim.o.lines - pheight - qheight - 4) / 2) - 1)
-    row = top + pheight + 2
-    local pbuf = api.nvim_create_buf(false, true)
-    vim.bo[pbuf].bufhidden = "wipe"
-    api.nvim_buf_set_lines(pbuf, 0, -1, false, preview)
-    vim.bo[pbuf].filetype = "diff"
-    vim.bo[pbuf].modifiable = false
-    pane = api.nvim_open_win(pbuf, false, {
-      relative = "editor",
-      width = pwidth,
-      height = pheight,
-      row = top,
-      col = math.floor((vim.o.columns - pwidth) / 2),
-      style = "minimal",
-      border = "rounded",
-      title = " What this run changed ",
-      title_pos = "left",
-      footer = " Tab back to the question ",
-      footer_pos = "right",
-    })
-    vim.wo[pane].wrap = true
-    footer = footer:gsub(" $", " · Ctrl-d/u Tab changes ")
+  -- what the run changed so far (o.preview, diff lines): V shows it in delta,
+  -- side by side like lazygit, in a float over the whole editor. It was a
+  -- plain diff pane stacked above the box: hard to read, and two boxes
+  local changes = o.preview and o.preview()
+  if changes and #changes == 0 then
+    changes = nil
   end
-
-  local win = open_box(buf, width, height, o.title, footer, row)
+  if changes then
+    footer = footer:gsub(" $", " · V changes ")
+  end
+  local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
   md_conceal(win)
@@ -974,28 +951,6 @@ local function choose(o, done)
   local function close()
     if api.nvim_win_is_valid(win) then
       api.nvim_win_close(win, true)
-    end
-  end
-  if pane then
-    -- however the box closes, the pane goes with it
-    api.nvim_create_autocmd("WinClosed", {
-      pattern = tostring(win),
-      once = true,
-      callback = function()
-        vim.schedule(function()
-          if api.nvim_win_is_valid(pane) then
-            api.nvim_win_close(pane, true)
-          end
-        end)
-      end,
-    })
-    local pbuf = api.nvim_win_get_buf(pane)
-    for _, lhs in ipairs({ "<Tab>", "q", "<Esc>" }) do
-      vim.keymap.set("n", lhs, function()
-        if api.nvim_win_is_valid(win) then
-          api.nvim_set_current_win(win)
-        end
-      end, { buffer = pbuf, nowait = true })
     end
   end
   local function pick()
@@ -1060,20 +1015,9 @@ local function choose(o, done)
       move(sel)
     end
   end)
-  if pane then
-    for lhs, keys in pairs({ ["<C-d>"] = "\4", ["<C-u>"] = "\21" }) do
-      map(lhs, function()
-        if api.nvim_win_is_valid(pane) then
-          api.nvim_win_call(pane, function()
-            vim.cmd("normal! " .. keys)
-          end)
-        end
-      end)
-    end
-    map("<Tab>", function()
-      if api.nvim_win_is_valid(pane) then
-        api.nvim_set_current_win(pane)
-      end
+  if changes then
+    map("V", function()
+      require("config.modules.delta_view").open(changes, " What this run changed ", win)
     end)
   end
   map("<C-s>", pick)
@@ -1229,8 +1173,8 @@ local function describe_permission(params)
   return string.format("Claude wants to use %s:\n%s", name, json)
 end
 
--- What the idea's run changed so far, as diff lines for the pane over its
--- questions: its own section against that section in the snapshot taken
+-- What the idea's run changed so far, as diff lines for V in its questions
+-- (delta_view): its own section against that section in the snapshot taken
 -- when the run started (other sections that changed meanwhile, another run's
 -- report or my typing there, left out; <leader>ad shows the whole note), with
 -- @@ line numbers of the whole note, then each Edit,
@@ -2188,7 +2132,7 @@ local function on_event(idea, ev)
       if item.type == "tool_use" then
         idea.activity = describe_tool(item.name, item.input)
         render(idea)
-        -- file edits for the pane over questions (run_changes)
+        -- file edits for V in its questions (run_changes)
         if item.name == "Edit" or item.name == "MultiEdit" or item.name == "Write" then
           idea.edits = idea.edits or {}
           table.insert(idea.edits, { id = item.id, name = item.name, input = item.input })
@@ -2846,8 +2790,8 @@ dispatch = function(idea, quiet)
   end
 
   -- the note as it was before this run, for <leader>ad
-  -- its own section's rows too (0-based, inclusive), so the pane over its
-  -- questions diffs only that section and not the rest of the note
+  -- its own section's rows too (0-based, inclusive), so V in its
+  -- questions shows only that section and not the rest of the note
   local snap_sec = idea_section(idea)
   idea.snapshot = {
     lines = lines_of(idea.buf, 0, -1),
@@ -2855,7 +2799,7 @@ dispatch = function(idea, quiet)
     first = snap_sec and snap_sec.head,
     last = snap_sec and snap_sec.last,
   }
-  idea.edits = {} -- this run's file edits, for the pane over its questions
+  idea.edits = {} -- this run's file edits, for V in its questions
 
   local listed, with_images, link_dirs = {}, false, {}
   -- what I asked in this run, for the top of its boxes (box_header)
@@ -5356,7 +5300,7 @@ function saved.run_label(idea, run)
   return os.date("%m-%d %H:%M", run.at) .. (run.live and " (working)" or "")
 end
 
--- A float with one run's diff, like the pane over a question: [ older run,
+-- A float with one run's diff, plain (V in a question draws it in delta): [ older run,
 -- ] newer one, p picks one from the list (<leader>aG), q closes
 function saved.show_run(idea, runs, i)
   local buf = api.nvim_create_buf(false, true)

@@ -517,13 +517,43 @@ end
 -- SketchyBar is told right away, as the Claude Code hook does.
 -- claude_ideas_pending is how many ideas in my notes ended "Pending:" or
 -- have lines not sent yet
--- (refresh_pending), tab_bar.py draws it in yellow on this tab
-local published
+-- (refresh_pending), tab_bar.py draws it in yellow on this tab.
+-- One kitty @ at a time, the newest state sent last: separate ones raced,
+-- and a cleared question could land before the question itself or fail
+-- while kitty switched sessions, which left the "!" in SketchyBar with
+-- nothing waiting (2026-12-10). sent is what kitty has (set only when kitty @
+-- succeeds), want the state to send, busy while a kitty @ runs
+local published = { sent = nil, want = nil, busy = false }
+function published.send()
+  local want = published.want
+  if published.busy or not want or want.key == published.sent then
+    return
+  end
+  published.busy = true
+  local started = pcall(vim.system, want.cmd, { text = true }, function(res)
+    vim.schedule(function()
+      published.busy = false
+      if res.code == 0 then
+        published.sent = want.key
+        pcall(vim.system, { "/opt/homebrew/bin/sketchybar", "--trigger", "opencode_update" })
+      end
+      -- a newer state came while this one ran; a failed one waits for the
+      -- next change or focus instead of retrying in a loop
+      if published.want ~= want then
+        published.send()
+      end
+    end)
+  end)
+  if not started then
+    published.busy = false
+  end
+end
 -- ideas that wait on me (ended pending or have lines not sent yet), in
 -- every note, set by refresh_pending
 local pending_count = 0
 local refresh_pending
-local function publish()
+-- force: send even if kitty should have it already (focus, a stale var)
+local function publish(force)
   -- a question or answer shows in lualine now, not on its next 1 s refresh
   pcall(function()
     require("lualine").refresh()
@@ -552,15 +582,13 @@ local function publish()
     "claude_ideas_pending=" .. pending_count,
   }
   local key = table.concat(vars, " ")
-  if key == published then
-    return
+  if force then
+    published.sent = nil
   end
-  published = key
   local cmd = { "/Applications/kitty.app/Contents/MacOS/kitty", "@", "--to", "unix:/tmp/kitty-" .. pid, "set-user-vars", "--match", "id:" .. wid }
   vim.list_extend(cmd, vars)
-  pcall(vim.system, cmd, { text = true }, function()
-    pcall(vim.system, { "/opt/homebrew/bin/sketchybar", "--trigger", "opencode_update" })
-  end)
+  published.want = { key = key, cmd = cmd }
+  published.send()
 end
 
 local function acknowledge()
@@ -6126,7 +6154,7 @@ refresh_pending = function()
       end
       -- the first count always goes out: kitty keeps the user vars of the
       -- last Neovim that ran in this window
-      if count ~= pending_count or not published then
+      if count ~= pending_count or not published.sent then
         pending_count = count
         publish()
       end
@@ -6434,6 +6462,9 @@ function M.setup()
     group = group,
     callback = function()
       focused = true
+      -- kitty may hold a state that never landed (a stale "!" in SketchyBar):
+      -- coming back to this window sends what's true now
+      publish(true)
       vim.defer_fn(function()
         if focused then
           acknowledge()

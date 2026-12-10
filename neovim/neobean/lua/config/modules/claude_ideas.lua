@@ -5561,11 +5561,31 @@ end
 -- item (its wrapped lines, sub-bullets and images stay with it) at the
 -- item's indent, on a paragraph after the paragraph. On a heading (H2 or
 -- H3) it goes at the top, right under it (past a Claude H2's hidden line),
--- above everything else under it. In the Claude log it's a follow-up, indented
--- under the entry the cursor is on. Insert mode at the end of the line
+-- above everything else under it. On the H2 of an idea that's working it goes
+-- right after the prompt the run got instead (running_prompts_end), so the
+-- note reads in order; it goes out when the run ends, and once that prompt
+-- moves to the log it's at the top. In the Claude log it's a follow-up,
+-- indented under the entry the cursor is on. Insert mode at the end of the line
 local function list_indent(line)
   local indent = line:match("^(%s*)[-*+]%s") or line:match("^(%s*)%d+[.)]%s")
   return indent and #indent
+end
+
+-- The last row of the prompts the running idea of this H2 got, in its body
+-- (not follow-ups in the log). nil when it isn't working
+local function running_prompts_end(buf, sec)
+  local idea = sec.meta and ideas[sec.meta.session]
+  if not (idea and idea.job and idea.buf == buf) then
+    return nil
+  end
+  local last_row
+  for _, p in ipairs(idea.inflight) do
+    local first, last = mark_range(buf, ns_prompt, p.mark)
+    if first and first >= sec.body_first and last <= sec.body_last then
+      last_row = math.max(last_row or last, last)
+    end
+  end
+  return last_row
 end
 
 function M.prompt_below()
@@ -5620,6 +5640,10 @@ function M.prompt_below()
       after = after + 1
     else
       blank_before = true
+    end
+    local running = sec and row == sec.head and running_prompts_end(buf, sec)
+    if running then
+      after, blank_before = running, false
     end
   elseif not blank(line) then
     -- the list item the cursor is in (its first line, or a wrapped one)

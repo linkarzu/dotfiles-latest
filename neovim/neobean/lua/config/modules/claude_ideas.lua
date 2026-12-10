@@ -669,6 +669,41 @@ local function md_conceal(win)
   vim.wo[win].concealcursor = "nvic"
 end
 
+-- What a box is about, on its first lines: the idea's whole heading (the
+-- box title cut a long one from the left, its start was lost), what I asked
+-- in this run (asked, its @claude lines' text) on up to 2 lines, and a rule
+-- before the box's own text. indent: the box text's left margin. Returns
+-- the lines and { row, hl } for each
+local function box_header(idea, asked, width, indent)
+  local lines, hls = {}, {}
+  for _, l in ipairs(wrap(idea.title or "?", width - 1, indent)) do
+    table.insert(lines, l)
+    table.insert(hls, { #lines - 1, "@markup.heading.2.markdown" })
+  end
+  local text = table.concat(asked or {}, " · ")
+  -- an image is just [image], its path says nothing here
+  text = vim.trim((text:gsub("!%b[]%b()", "[image]"):gsub("%s+", " ")))
+  if text ~= "" then
+    local said = wrap("You asked: " .. text, width - 1, indent)
+    if #said > 2 then
+      said = { said[1], vim.fn.strcharpart(said[2], 0, vim.fn.strchars(said[2]) - 1) .. "…" }
+    end
+    for _, l in ipairs(said) do
+      table.insert(lines, l)
+      table.insert(hls, { #lines - 1, "Comment" })
+    end
+  end
+  table.insert(lines, indent .. string.rep("─", width - 1 - #indent))
+  table.insert(hls, { #lines - 1, "Comment" })
+  return lines, hls
+end
+
+local function header_marks(buf, ns, hls)
+  for _, h in ipairs(hls) do
+    pcall(api.nvim_buf_set_extmark, buf, ns, h[1], 0, { end_row = h[1] + 1, hl_group = h[2], priority = 200 })
+  end
+end
+
 -- A rounded box centered over the whole editor, or with its top at row
 local function open_box(buf, width, height, title, footer, row)
   box_win = require("config.modules.float_keys").open(buf, true, {
@@ -783,8 +818,10 @@ end
 
 -- A box with a text and options, opened over the whole editor
 -- o = { title, text, options = { { label, description } }, multi, custom,
--- on_goto, plain }; o.text is Markdown unless plain; done(nil) when closed for later, { label } / { labels } /
--- { custom = text } when answered
+-- on_goto, plain, idea, asked }; o.text is Markdown unless plain; with
+-- o.idea its heading and what I asked (o.asked) go on top, box_header;
+-- done(nil) when closed for later, { label } / { labels } / { custom = text }
+-- when answered
 local function choose(o, done)
   local items = vim.deepcopy(o.options)
   if o.custom then
@@ -798,12 +835,21 @@ local function choose(o, done)
   -- zz on the first option scrolled the question's top out of the box
   vim.bo[buf].filetype = "claude_ideas_box"
 
+  local head, head_hls = {}, {}
+  if o.idea then
+    head, head_hls = box_header(o.idea, o.asked, width, " ")
+  end
   local function draw()
-    local lines, desc, marks = {}, {}, {}
+    local lines, desc, marks = vim.list_slice(head), {}, {}
     if o.plain then
       vim.list_extend(lines, wrap(o.text, width - 2, " "))
     else
-      lines, marks = md_wrap(o.text, width - 2)
+      local text_lines
+      text_lines, marks = md_wrap(o.text, width - 2)
+      for _, m in ipairs(marks) do
+        m[1] = m[1] + #head
+      end
+      vim.list_extend(lines, text_lines)
     end
     table.insert(lines, "")
     for i, item in ipairs(items) do
@@ -825,6 +871,7 @@ local function choose(o, done)
       api.nvim_buf_set_extmark(buf, ns_status, row - 1, 0, { line_hl_group = "Comment" })
     end
     md_marks(buf, ns_status, marks)
+    header_marks(buf, ns_status, head_hls)
     return #lines
   end
 
@@ -1044,15 +1091,21 @@ local function choose(o, done)
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
--- o = { title, text, on_goto, on_close, on_reply, guard }
+-- o = { title, text, on_goto, on_close, on_reply, guard, idea, asked }
+-- with o.idea its heading and what I asked (o.asked) go on top, box_header
 local function show_text(o)
   local width = math.min(90, vim.o.columns - 8)
-  local lines = vim.split(o.text, "\n", { plain = true })
+  local head, head_hls = {}, {}
+  if o.idea then
+    head, head_hls = box_header(o.idea, o.asked, width, "")
+  end
+  local lines = vim.list_extend(vim.list_slice(head), vim.split(o.text, "\n", { plain = true }))
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].filetype = "markdown"
   vim.bo[buf].modifiable = false
+  header_marks(buf, ns_status, head_hls)
   -- rows the text takes once wrapped
   local height = 0
   for _, l in ipairs(lines) do
@@ -1261,7 +1314,9 @@ local function open_request(req, auto)
   end
   if req.kind == "permission" then
     choose({
-      title = idea.title,
+      title = "Permission",
+      idea = idea,
+      asked = idea.asked,
       text = describe_permission(req.params),
       -- a command, not Markdown: its backticks and ** stay as they are
       plain = true,
@@ -1310,7 +1365,7 @@ local function open_request(req, auto)
       return
     end
     local q = questions[i]
-    local title = idea.title
+    local title = "Question"
     if #questions > 1 then
       title = string.format("%s (%d/%d)", title, i, #questions)
     end
@@ -1319,6 +1374,8 @@ local function open_request(req, auto)
     end
     choose({
       title = title,
+      idea = idea,
+      asked = idea.asked,
       text = q.question,
       options = q.options or {},
       multi = q.multiSelect,
@@ -1364,13 +1421,15 @@ end
 local function show_result(idea, auto)
   box_idea = idea
   local last = idea.last
+  -- the heading goes on the box's first lines, the title only says how it ended
   show_text({
     title = string.format(
-      "%s · %s %s",
-      idea.title,
-      last.failed and "failed" or last.pending and "pending" or "done",
+      "%s %s",
+      last.failed and "Failed" or last.pending and "Pending" or "Done",
       os.date("%H:%M", last.at)
     ),
+    idea = idea,
+    asked = last.asked,
     text = last.text,
     guard = auto,
     on_goto = function()
@@ -2524,13 +2583,18 @@ local function finish(idea, code, stderr)
       text = "⚠ The run ended but the writer lock it took is still held (" .. lock
         .. "): its work isn't finished. Run the idea again to finish it and release the lock.\n\n" .. text
     end
-    idea.last = { text = text, at = idea.finished, pending = idea.status == "pending" }
+    idea.last = { text = text, at = idea.finished, pending = idea.status == "pending", asked = idea.asked }
     enqueue({ idea = idea })
   else
     idea.status = "error"
     clear_inflight(idea)
     local msg = idea.result or vim.trim(stderr or "")
-    idea.last = { text = msg ~= "" and msg or ("claude exited with " .. code), at = idea.finished, failed = true }
+    idea.last = {
+      text = msg ~= "" and msg or ("claude exited with " .. code),
+      at = idea.finished,
+      failed = true,
+      asked = idea.asked,
+    }
     enqueue({ idea = idea })
   end
   if not focused then
@@ -2739,9 +2803,12 @@ dispatch = function(idea, quiet)
   idea.edits = {} -- this run's file edits, for the pane over its questions
 
   local listed, with_images, link_dirs = {}, false, {}
+  -- what I asked in this run, for the top of its boxes (box_header)
+  idea.asked = {}
   for i, b in ipairs(blocks) do
     local mark = sent.mark(idea.buf, b.first, b.last)
     table.insert(idea.inflight, { mark = mark, text = b.text, follows = b.follows, indent = b.indent })
+    table.insert(idea.asked, b.text)
     if b.follows then
       table.insert(
         listed,

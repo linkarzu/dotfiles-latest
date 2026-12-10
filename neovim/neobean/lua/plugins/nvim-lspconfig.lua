@@ -143,6 +143,17 @@ return {
             desc = "Goto Definition (wiki links too)",
             has = "definition",
           },
+          -- K in a Claude idea's section shows what it waits on, with r
+          -- reply, C continue and D done (claude_ideas.lua, "K: the idea
+          -- box"); on a link or outside ideas it's the hover like before
+          {
+            "K",
+            function()
+              require("config.modules.claude_ideas").hover()
+            end,
+            desc = "Hover, or the Claude idea box in an idea",
+            has = "hover",
+          },
         },
         -- markdown-oxide reports routine vault activity as warnings and errors,
         -- causing lsp.log to grow rapidly without providing useful diagnostics.

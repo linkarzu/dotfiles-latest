@@ -55,6 +55,9 @@ local function link_under_cursor()
   end
 end
 
+-- for K in claude_ideas.lua: on a link it stays markdown-oxide's preview
+M.link_under_cursor = link_under_cursor
+
 -- The file a link points to: next to the note first, then anywhere in the
 -- vault (markdown-oxide's root, or the git root)
 local function find_file(name)

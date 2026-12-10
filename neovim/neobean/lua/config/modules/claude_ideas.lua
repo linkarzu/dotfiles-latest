@@ -62,6 +62,8 @@
 -- - A run that died before it finished (Neovim killed, claude failing) or
 --   that I stopped shows ◷ pending too after a reload, from saved.runs_file
 --   (see "runs that died"), and <leader>ap lists it, to resume it later
+-- - K anywhere in an idea shows what it waits on and its last answer, with
+--   r reply, C continue and D mark done (see "K: the idea box")
 
 local M = {}
 
@@ -1091,7 +1093,8 @@ local function choose(o, done)
 end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
--- o = { title, text, on_goto, on_close, on_reply, guard, idea, asked }
+-- o = { title, text, on_goto, on_close, on_reply, guard, idea, asked, keys }
+-- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D)
 -- with o.idea its heading and what I asked (o.asked) go on top, box_header
 local function show_text(o)
   local width = math.min(90, vim.o.columns - 8)
@@ -1112,7 +1115,11 @@ local function show_text(o)
     height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width))
   end
   -- gh, a plain g would block gg
-  local footer = (o.on_reply and " r reply ·" or "") .. (o.on_goto and " q close · gh heading " or " q close ")
+  local footer = (o.on_reply and " r reply ·" or "")
+  for _, k in ipairs(o.keys or {}) do
+    footer = footer .. " " .. k[1] .. " " .. k[2] .. " ·"
+  end
+  footer = footer .. (o.on_goto and " q close · gh heading " or " q close ")
   local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
@@ -1141,6 +1148,13 @@ local function show_text(o)
     vim.keymap.set("n", "r", function()
       if close() then
         o.on_reply()
+      end
+    end, { buffer = buf, nowait = true })
+  end
+  for _, k in ipairs(o.keys or {}) do
+    vim.keymap.set("n", k[1], function()
+      if close() then
+        k[3]()
       end
     end, { buffer = buf, nowait = true })
   end
@@ -1514,6 +1528,32 @@ local function enqueue(item)
   show_next()
 end
 
+-- After a restart Neovim no longer has an idea's last answer (idea.last):
+-- its last message from the transcript instead, nil when it has none
+function saved.load_last(idea)
+  if idea.last then
+    return idea.last
+  end
+  local transcript = require("config.modules.claude_transcript")
+  local path = transcript.path(idea.session)
+  local state = path and transcript.new(path)
+  if not state then
+    return nil
+  end
+  transcript.update(state)
+  for i = #state.items, 1, -1 do
+    if state.items[i].kind == "claude" then
+      idea.last = {
+        text = state.items[i].text,
+        at = idea.finished or vim.fn.getftime(path),
+        pending = idea.status == "pending",
+        failed = idea.status == "error",
+      }
+      return idea.last
+    end
+  end
+end
+
 -- Claude's last answer again, for the idea under the cursor or the newest one.
 -- After a restart Neovim no longer has it, the idea under the cursor gets its
 -- last message from the transcript (the newest one is only from this Neovim)
@@ -1522,26 +1562,7 @@ function M.result()
   local buf = api.nvim_get_current_buf()
   local sec = vim.bo[buf].filetype == "markdown" and section_at_cursor(buf)
   if sec and sec.meta and sec.meta.session then
-    local idea = M._idea_for(buf, sec)
-    if not idea.last then
-      local transcript = require("config.modules.claude_transcript")
-      local path = transcript.path(idea.session)
-      local state = path and transcript.new(path)
-      if state then
-        transcript.update(state)
-        for i = #state.items, 1, -1 do
-          if state.items[i].kind == "claude" then
-            idea.last = {
-              text = state.items[i].text,
-              at = idea.finished or vim.fn.getftime(path),
-              pending = idea.status == "pending",
-              failed = idea.status == "error",
-            }
-            break
-          end
-        end
-      end
-    end
+    saved.load_last(M._idea_for(buf, sec))
   end
   local pick
   for _, idea in pairs(ideas) do
@@ -6514,6 +6535,180 @@ M._finish = finish
 M._live_to_today = function(buf, sec, stay)
   return moves.live_to_today(buf, sec, stay)
 end
+-- ─── K: the idea box ─────────────────────────────────────────────────────────
+-- K anywhere in an idea's section (not on a link, that stays markdown-oxide's
+-- preview) shows what it waits on: why it's pending (its "Result: Pending:"
+-- reason, or the run that died or I stopped), a question still waiting, the
+-- @cl; lines not sent yet, and Claude's last answer under them.
+-- - r replies: answers the waiting question, or writes a follow-up @cl; line
+--   that goes out right away, like r in the answer box
+-- - C continues: sends the lines not sent yet (a run that died or I stopped,
+--   like <leader>aa), or adds a "continue" follow-up and runs it (Neovim quit
+--   while it worked, its prompts already went to the log as pending)
+-- - D marks it done: "- HH:MM Marked done with `K` → Done" goes on top of
+--   its Claude log, the way <leader>mys settles one, so ◷ pending,
+--   <leader>ap and the kitty count clear. u in the note takes it back.
+--   Uppercase both, a stray c or d in the box does nothing
+-- Returns false when the cursor isn't in an idea, K falls back to the hover
+function M.idea_box()
+  local buf = api.nvim_get_current_buf()
+  local sec = vim.bo[buf].filetype == "markdown" and section_at_cursor(buf)
+  if not (sec and sec.meta and sec.meta.session) then
+    return false
+  end
+  acknowledge()
+  local idea = M._idea_for(buf, sec)
+  local last = saved.load_last(idea)
+  local runs = saved.runs()
+  local dead = not idea.job and saved.dead_run(idea.session, runs)
+  local waiting = idea_requests(idea)
+  local unsent = #pending_blocks(idea, sec)
+  local lines = {}
+  local function add(text)
+    vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
+  end
+  local title
+  if idea.job then
+    title = "Working"
+    add("**◐ Working** since " .. os.date("%H:%M", idea.started))
+  elseif dead or idea.status == "stopped" then
+    title = "Pending"
+    add("**◷ Pending:** " .. saved.dead_why(dead or { stopped = true }))
+  elseif idea.status == "pending" then
+    title = "Pending " .. os.date("%H:%M", idea.finished)
+    local why = idea.pending_why or ""
+    add("**◷ Pending:** " .. (why ~= "" and why or "the last run didn't say what's left"))
+  else
+    local text = idea_status(idea)
+    title = idea.status == "done" and ("Done " .. os.date("%H:%M", idea.finished)) or "Idea"
+    add("**" .. (text or "No run finished yet") .. "**")
+  end
+  for _, req in ipairs(waiting) do
+    add("")
+    if req.kind == "permission" then
+      add("**● Permission waiting**, `r` answers it")
+    else
+      add("**● Question waiting**, `r` answers it")
+      for _, q in ipairs(req.params.questions or {}) do
+        add("")
+        add(q.question or "")
+      end
+    end
+  end
+  if unsent > 0 then
+    add("")
+    add(
+      string.format("**✎ %d `@cl;` %s not sent**, `C` sends", unsent, unsent == 1 and "line" or "lines")
+        .. (unsent == 1 and " it" or " them")
+    )
+  end
+  if last and last.text and last.text ~= "" then
+    add("")
+    add("---")
+    add("")
+    add("**Claude's last answer** " .. os.date("%H:%M", last.at))
+    add("")
+    add(last.text)
+  end
+  local function busy()
+    if idea.job then
+      vim.notify(idea.title .. ": Claude is working on it", vim.log.levels.INFO, { title = "Claude" })
+      return true
+    end
+  end
+  local function continue()
+    if busy() then
+      return
+    end
+    if #pending_blocks(idea, idea_section(idea) or sec) > 0 then
+      -- <leader>aa sends the idea under the cursor
+      local here = section_at_cursor(api.nvim_get_current_buf())
+      if not (here and api.nvim_get_current_buf() == idea.buf and here.head == head_row(idea)) then
+        goto_idea(idea)
+      end
+      M.summon()
+    else
+      reply_to(idea, "continue")
+    end
+  end
+  local function mark_done()
+    if busy() then
+      return
+    end
+    local is_pending_now = dead or idea.status == "pending" or idea.status == "stopped"
+    if not is_pending_now then
+      vim.notify(idea.title .. ": not pending", vim.log.levels.INFO, { title = "Claude" })
+      return
+    end
+    local now = os.time()
+    moves.log_entries(idea, { string.format("- %s Marked done with `K` → Done", os.date("%H:%M", now)) }, now)
+    -- a run in the runs file would show it pending again after a reload
+    saved.set_run(idea.session, nil)
+    idea.status, idea.pending_why, idea.finished = "done", nil, now
+    if idea.last then
+      idea.last.pending = false
+    end
+    render(idea)
+    save_note(idea.buf)
+    refresh_pending()
+    publish()
+    local left = #pending_blocks(idea, idea_section(idea) or sec)
+    vim.notify(
+      idea.title
+        .. ": marked done, u in the note takes it back"
+        .. (left > 0 and string.format(" (%d @cl; %s still not sent)", left, left == 1 and "line" or "lines") or ""),
+      vim.log.levels.INFO,
+      { title = "Claude" }
+    )
+  end
+  show_text({
+    title = title,
+    idea = idea,
+    asked = last and last.asked,
+    text = table.concat(lines, "\n"),
+    on_goto = function()
+      goto_idea(idea)
+    end,
+    on_reply = function()
+      if #waiting > 0 then
+        open_request(waiting[1])
+        return
+      end
+      -- the question it ended with, the "Result:" line left out
+      local text = last and last.text or ""
+      local paragraphs = vim.split(vim.trim((text:gsub("\n%**Result:%**[^\n]*%s*$", ""))), "\n%s*\n")
+      write_answer(idea.title, vim.trim(paragraphs[#paragraphs] or ""), function(answer)
+        if answer then
+          reply_to(idea, answer)
+        end
+      end, "cancels")
+    end,
+    keys = idea.job and {} or { { "C", "continue", continue }, { "D", "done", mark_done } },
+  })
+  return true
+end
+
+-- K in markdown: the idea box inside an idea, LSP hover on a link or
+-- anywhere else
+function M.hover()
+  local line = api.nvim_get_current_line()
+  local col = api.nvim_win_get_cursor(0)[2] + 1
+  local on_link = require("config.modules.wikilink").link_under_cursor() ~= nil
+  -- a [text](target) link on this line
+  local init = 1
+  while not on_link do
+    local s, e = line:find("%b[]%b()", init)
+    if not s then
+      break
+    end
+    on_link = col >= s and col <= e
+    init = e + 1
+  end
+  if on_link or not M.idea_box() then
+    vim.lsp.buf.hover()
+  end
+end
+
 M._reply_to = function(idea, text)
   return reply_to(idea, text)
 end

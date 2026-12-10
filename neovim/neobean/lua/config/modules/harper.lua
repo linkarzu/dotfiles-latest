@@ -8,6 +8,8 @@
 -- - M.report() waits for Harper to check an edit and lists what it found on
 --   the changed lines, claude_ideas.lua sends that back to Claude after each
 --   change to the note so Claude fixes its own mistakes
+-- - Both ask Harper for the fixes without blocking Neovim (fixes_all), and
+--   restart a Harper that stopped answering
 
 local M = {}
 local api = vim.api
@@ -34,23 +36,13 @@ local function diagnostics(buf, first, last)
   return out
 end
 
--- Harper's code actions that change text ("Replace with: ...") for one
--- diagnostic, as { title, edits } with the TextEdits for this buffer. The
--- dictionary and "Ignore" actions are commands without an edit, so they're
--- never in the list
-local function fixes(client, buf, d)
-  local lsp = d.user_data and d.user_data.lsp
-  if not lsp then
-    return {}
-  end
-  local uri = vim.uri_from_bufnr(buf)
-  local res = client:request_sync("textDocument/codeAction", {
-    textDocument = { uri = uri },
-    range = lsp.range,
-    context = { diagnostics = { lsp } },
-  }, 2000, buf)
+-- Harper's code actions that change text ("Replace with: ...") in one
+-- codeAction answer, as { title, edits } with the TextEdits for this buffer
+-- (uri). The dictionary and "Ignore" actions are commands without an edit,
+-- so they're never in the list
+local function parse_fixes(result, uri)
   local out, group, last_fixed = {}, 0, false
-  for _, action in ipairs(res and res.result or {}) do
+  for _, action in ipairs(result or {}) do
     local edit = action.edit
     local edits = edit and edit.changes and edit.changes[uri]
     if edit and not edits and edit.documentChanges then
@@ -72,6 +64,105 @@ local function fixes(client, buf, d)
     last_fixed = edits and #edits > 0
   end
   return out
+end
+
+-- A Harper that stops answering gets restarted, once a minute at most per
+-- client name. Force-stopped: a hung one never answers the shutdown request
+-- either, and the default exit_timeout (false) would wait for it forever
+local restarted_at = {}
+local function restart(client)
+  local now = vim.uv.now()
+  if restarted_at[client.name] and now - restarted_at[client.name] < 60000 then
+    return
+  end
+  restarted_at[client.name] = now
+  if client._restart then
+    vim.notify("Harper stopped answering, restarted it", vim.log.levels.WARN)
+    pcall(client._restart, client, true)
+  else
+    vim.notify("Harper stopped answering, restart it with :lsp restart harper_ls", vim.log.levels.WARN)
+  end
+end
+
+-- Asks Harper for the fixes of every item ({ d, client } from diagnostics)
+-- at once and calls cb(lists) when all answered or after timeout ms, lists[i]
+-- being item i's fixes ({} for one with no answer). It never blocks:
+-- request_sync, one warning after the other, held my keys for each one:
+-- Harper answers one code action at a time, ~750 ms each in a 1,400-line
+-- daily note (it checks the whole note again), and 2 s each (the timeout)
+-- once it hung. On 2026-12-10 a Claude edit with 34 warnings froze Neovim
+-- ~26 s, one with 24 after Harper hung ~45 s, while a question box was open.
+-- The ones with no answer by then are cancelled, except one per client that
+-- answered none: if that one still has no answer after HUNG_MS, Harper hung
+-- (not just slow) and gets restarted
+local HUNG_MS = 20000
+
+local function fixes_all(buf, items, timeout, cb)
+  local uri = vim.uri_from_bufnr(buf)
+  local lists, sent, answered = {}, {}, {}
+  local left, finished = 0, false
+  local timer = vim.uv.new_timer()
+  local function finish()
+    if finished then
+      return
+    end
+    finished = true
+    timer:stop()
+    timer:close()
+    local probes = {}
+    for i, s in pairs(sent) do
+      if not lists[i] then
+        if answered[s.client.id] or probes[s.client.id] then
+          pcall(s.client.cancel_request, s.client, s.id)
+        else
+          probes[s.client.id] = s
+        end
+      end
+    end
+    for id, s in pairs(probes) do
+      vim.defer_fn(function()
+        if not answered[id] and not s.client:is_stopped() then
+          pcall(s.client.cancel_request, s.client, s.id)
+          restart(s.client)
+        end
+      end, HUNG_MS)
+    end
+    for i = 1, #items do
+      lists[i] = lists[i] or {}
+    end
+    cb(lists)
+  end
+  for i, item in ipairs(items) do
+    local lsp = item.d.user_data and item.d.user_data.lsp
+    local ok, id = false, nil
+    if lsp then
+      ok, id = item.client:request("textDocument/codeAction", {
+        textDocument = { uri = uri },
+        range = lsp.range,
+        context = { diagnostics = { lsp } },
+      }, function(err, result)
+        answered[item.client.id] = true
+        if finished then
+          return
+        end
+        lists[i] = err and {} or parse_fixes(result, uri)
+        left = left - 1
+        if left == 0 then
+          finish()
+        end
+      end, buf)
+    end
+    if ok then
+      sent[i] = { client = item.client, id = id }
+      left = left + 1
+    else
+      lists[i] = {}
+    end
+  end
+  if left == 0 then
+    return finish()
+  end
+  timer:start(timeout, 0, vim.schedule_wrap(finish))
 end
 
 -- The fix fix_all applies: the first one, unless other lints at the same
@@ -410,107 +501,124 @@ function M.fix_all(buf)
   -- All the fixes are asked for first, against the same text, then shown in
   -- the box. Nothing changes until Ctrl-s there, then the ones left on "fix"
   -- are applied in one go: one undo puts everything back
-  local taken, items, skipped = {}, {}, {}
-  for _, item in ipairs(diagnostics(buf)) do
-    local all = fixes(item.client, buf, item.d)
-    local fix = sure_fix(all)
-    local clash = not fix
-    for _, e in ipairs(fix and fix.edits or {}) do
-      for _, r in ipairs(taken) do
-        clash = clash or overlaps(e.range, r)
-      end
+  local diags = diagnostics(buf)
+  local asked_tick = api.nvim_buf_get_changedtick(buf)
+  -- Harper takes ~750 ms a fix in a long note, one after the other
+  if #diags > 4 then
+    vim.notify(string.format("Harper: asking for the fixes of %d warnings…", #diags))
+  end
+  fixes_all(buf, diags, math.min(180000, 3000 + #diags * 1500), function(lists)
+    if not api.nvim_buf_is_valid(buf) then
+      return
     end
-    if clash then
-      local titles = {}
-      for _, f in ipairs(all) do
-        if #titles < 3 then
-          table.insert(titles, (f.title:gsub("^Replace with: ", "")))
+    -- the fixes' ranges are for the text Harper had when I asked
+    if api.nvim_buf_get_changedtick(buf) ~= asked_tick then
+      vim.notify("The file changed while Harper looked for fixes, run <leader>aS again", vim.log.levels.WARN)
+      return
+    end
+    local taken, items, skipped = {}, {}, {}
+    for i, item in ipairs(diags) do
+      local all = lists[i]
+      local fix = sure_fix(all)
+      local clash = not fix
+      for _, e in ipairs(fix and fix.edits or {}) do
+        for _, r in ipairs(taken) do
+          clash = clash or overlaps(e.range, r)
         end
       end
-      local why = #titles > 0 and table.concat(titles, " / ") or item.d.message
-      table.insert(skipped, string.format("%d: %s ? %s", item.d.lnum + 1, text_of(buf, item.d), why))
-    else
-      for _, e in ipairs(fix.edits) do
-        table.insert(taken, e.range)
-      end
-      -- what the box shows: the span from the first edit to the last one
-      local enc = item.client.offset_encoding
-      local r1, r2 = fix.edits[1].range.start, fix.edits[#fix.edits].range["end"]
-      local row, col = r1.line, byte_col(buf, r1, enc)
-      local end_row, end_col = r2.line, byte_col(buf, r2, enc)
-      local old = table.concat(api.nvim_buf_get_text(buf, row, col, end_row, end_col, {}), "\n")
-      local new = #fix.edits == 1 and fix.edits[1].newText or (fix.title:gsub("^Replace with: ", ""))
-      table.insert(items, {
-        client = item.client,
-        edits = fix.edits,
-        row = row,
-        old = old,
-        new = new,
-        ctx = sentence(buf, row, col, end_row, end_col),
-        status = "fix",
-      })
-    end
-  end
-  local notes = {}
-  if #skipped > 0 then
-    table.insert(notes, string.format("No sure fix for %d, left for you:", #skipped))
-    vim.list_extend(notes, skipped)
-  end
-  if #items == 0 then
-    vim.notify(#notes > 0 and table.concat(notes, "\n") or "Harper: nothing to fix")
-    return
-  end
-  local tick = api.nvim_buf_get_changedtick(buf)
-  review_box(items, notes, function(result)
-    if not result then
-      vim.notify("Harper: nothing changed")
-      return
-    end
-    if not api.nvim_buf_is_valid(buf) or api.nvim_buf_get_changedtick(buf) ~= tick then
-      vim.notify("The file changed while the box was open, run <leader>aS again", vim.log.levels.WARN)
-      return
-    end
-    local by_client, fixed, words, not_words, n_skip = {}, 0, {}, {}, 0
-    for _, it in ipairs(result) do
-      if it.status == "fix" then
-        local list = by_client[it.client.id] or { client = it.client, edits = {} }
-        vim.list_extend(list.edits, it.edits)
-        by_client[it.client.id] = list
-        fixed = fixed + 1
+      if clash then
+        local titles = {}
+        for _, f in ipairs(all) do
+          if #titles < 3 then
+            table.insert(titles, (f.title:gsub("^Replace with: ", "")))
+          end
+        end
+        local why = #titles > 0 and table.concat(titles, " / ") or item.d.message
+        table.insert(skipped, string.format("%d: %s ? %s", item.d.lnum + 1, text_of(buf, item.d), why))
       else
-        n_skip = n_skip + 1
-        if it.status == "dict" then
-          if it.old == "" or it.old:find("%s") then
-            table.insert(not_words, it.old)
-          else
-            table.insert(words, it.old)
+        for _, e in ipairs(fix.edits) do
+          table.insert(taken, e.range)
+        end
+        -- what the box shows: the span from the first edit to the last one
+        local enc = item.client.offset_encoding
+        local r1, r2 = fix.edits[1].range.start, fix.edits[#fix.edits].range["end"]
+        local row, col = r1.line, byte_col(buf, r1, enc)
+        local end_row, end_col = r2.line, byte_col(buf, r2, enc)
+        local old = table.concat(api.nvim_buf_get_text(buf, row, col, end_row, end_col, {}), "\n")
+        local new = #fix.edits == 1 and fix.edits[1].newText or (fix.title:gsub("^Replace with: ", ""))
+        table.insert(items, {
+          client = item.client,
+          edits = fix.edits,
+          row = row,
+          old = old,
+          new = new,
+          ctx = sentence(buf, row, col, end_row, end_col),
+          status = "fix",
+        })
+      end
+    end
+    local notes = {}
+    if #skipped > 0 then
+      table.insert(notes, string.format("No sure fix for %d, left for you:", #skipped))
+      vim.list_extend(notes, skipped)
+    end
+    if #items == 0 then
+      vim.notify(#notes > 0 and table.concat(notes, "\n") or "Harper: nothing to fix")
+      return
+    end
+    local tick = api.nvim_buf_get_changedtick(buf)
+    review_box(items, notes, function(result)
+      if not result then
+        vim.notify("Harper: nothing changed")
+        return
+      end
+      if not api.nvim_buf_is_valid(buf) or api.nvim_buf_get_changedtick(buf) ~= tick then
+        vim.notify("The file changed while the box was open, run <leader>aS again", vim.log.levels.WARN)
+        return
+      end
+      local by_client, fixed, words, not_words, n_skip = {}, 0, {}, {}, 0
+      for _, it in ipairs(result) do
+        if it.status == "fix" then
+          local list = by_client[it.client.id] or { client = it.client, edits = {} }
+          vim.list_extend(list.edits, it.edits)
+          by_client[it.client.id] = list
+          fixed = fixed + 1
+        else
+          n_skip = n_skip + 1
+          if it.status == "dict" then
+            if it.old == "" or it.old:find("%s") then
+              table.insert(not_words, it.old)
+            else
+              table.insert(words, it.old)
+            end
           end
         end
       end
-    end
-    for _, list in pairs(by_client) do
-      vim.lsp.util.apply_text_edits(list.edits, buf, list.client.offset_encoding)
-    end
-    -- the spellfile is the dictionary Harper reads (userDictPath), the write
-    -- makes Harper read it again, like <leader>msg
-    for _, w in ipairs(words) do
-      vim.cmd("silent spellgood " .. vim.fn.fnameescape(w))
-    end
-    if #words > 0 and api.nvim_buf_get_name(buf) ~= "" then
-      api.nvim_buf_call(buf, function()
-        vim.cmd("silent write")
-      end)
-    end
-    local msg =
-      { string.format("Harper fixed %d, skipped %d%s", fixed, n_skip, fixed > 0 and " (u undoes the fixes)" or "") }
-    if #words > 0 then
-      table.insert(msg, "Added to the dictionary: " .. table.concat(words, ", "))
-    end
-    if #not_words > 0 then
-      table.insert(msg, "Not single words, left out of the dictionary: " .. table.concat(not_words, ", "))
-    end
-    vim.list_extend(msg, notes)
-    vim.notify(table.concat(msg, "\n"))
+      for _, list in pairs(by_client) do
+        vim.lsp.util.apply_text_edits(list.edits, buf, list.client.offset_encoding)
+      end
+      -- the spellfile is the dictionary Harper reads (userDictPath), the write
+      -- makes Harper read it again, like <leader>msg
+      for _, w in ipairs(words) do
+        vim.cmd("silent spellgood " .. vim.fn.fnameescape(w))
+      end
+      if #words > 0 and api.nvim_buf_get_name(buf) ~= "" then
+        api.nvim_buf_call(buf, function()
+          vim.cmd("silent write")
+        end)
+      end
+      local msg = {
+        string.format("Harper fixed %d, skipped %d%s", fixed, n_skip, fixed > 0 and " (u undoes the fixes)" or ""),
+      }
+      if #words > 0 then
+        table.insert(msg, "Added to the dictionary: " .. table.concat(words, ", "))
+      end
+      if #not_words > 0 then
+        table.insert(msg, "Not single words, left out of the dictionary: " .. table.concat(not_words, ", "))
+      end
+      vim.list_extend(msg, notes)
+      vim.notify(table.concat(msg, "\n"))
+    end)
   end)
 end
 
@@ -546,25 +654,31 @@ function M.report(buf, first, last, cb)
     local r2 = api.nvim_buf_get_extmark_by_id(buf, track_ns, m2, {})[1]
     pcall(api.nvim_buf_del_extmark, buf, track_ns, m1)
     pcall(api.nvim_buf_del_extmark, buf, track_ns, m2)
-    local lines = {}
-    for _, item in ipairs(diagnostics(buf, r1 or first, r2 or last)) do
+    -- the warnings' text is read now, the fixes come back later
+    local items, lines = diagnostics(buf, r1 or first, r2 or last), {}
+    for i, item in ipairs(items) do
       local d = item.d
-      local line = string.format("- line %d, “%s”: %s", d.lnum + 1, text_of(buf, d), d.message)
+      lines[i] = string.format("- line %d, “%s”: %s", d.lnum + 1, text_of(buf, d), d.message)
       if d.code then
-        line = line .. " [" .. d.code .. "]"
+        lines[i] = lines[i] .. " [" .. d.code .. "]"
       end
-      local titles = {}
-      for _, fix in ipairs(fixes(item.client, buf, d)) do
-        if #titles < 3 then
-          table.insert(titles, fix.title)
+    end
+    -- fixes for the first 4 only, 2 s at most: Harper answers one at a
+    -- time, Claude waits for this answer (I don't)
+    fixes_all(buf, vim.list_slice(items, 1, 4), 2000, function(lists)
+      for i, list in ipairs(lists) do
+        local titles = {}
+        for _, fix in ipairs(list) do
+          if #titles < 3 then
+            table.insert(titles, fix.title)
+          end
+        end
+        if #titles > 0 then
+          lines[i] = lines[i] .. " (" .. table.concat(titles, "; ") .. ")"
         end
       end
-      if #titles > 0 then
-        line = line .. " (" .. table.concat(titles, "; ") .. ")"
-      end
-      table.insert(lines, line)
-    end
-    cb(lines)
+      cb(lines)
+    end)
   end
   local function wait(ms)
     settle:stop()

@@ -713,7 +713,7 @@ local function header_marks(buf, ns, hls)
 end
 
 -- A rounded box centered over the whole editor, or with its top at row
-local function open_box(buf, width, height, title, footer, row)
+local function open_box(buf, width, height, title, footer, row, marks)
   box_win = require("config.modules.float_keys").open(buf, true, {
     relative = "editor",
     width = width,
@@ -726,6 +726,7 @@ local function open_box(buf, width, height, title, footer, row)
     title_pos = "left",
     footer = footer,
     footer_pos = "right",
+    footer_marks = marks,
   })
   return box_win
 end
@@ -906,7 +907,8 @@ local function choose(o, done)
   if changes then
     footer = footer:gsub(" $", " · V changes ")
   end
-  local win = open_box(buf, width, height, o.title, footer)
+  -- V in its own color: this question has a diff to show
+  local win = open_box(buf, width, height, o.title, footer, nil, changes and { ["V changes"] = "FloatKeysMark" })
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
   md_conceal(win)

@@ -10,6 +10,36 @@ local api = vim.api
 
 local ns = api.nvim_create_namespace("float_keys")
 
+-- footer as [text, hl] chunks for nvim_open_win, the keys in marks (text →
+-- hl group) in their own color, the rest FloatFooter
+local function chunks(footer, marks)
+  if not marks then
+    return footer
+  end
+  local out, from = {}, 1
+  while true do
+    local at, stop, hl
+    for text, group in pairs(marks) do
+      local a = footer:find(text, from, true)
+      if a and (not at or a < at) then
+        at, stop, hl = a, a + #text - 1, group
+      end
+    end
+    if not at then
+      break
+    end
+    if at > from then
+      table.insert(out, { footer:sub(from, at - 1), "FloatFooter" })
+    end
+    table.insert(out, { footer:sub(at, stop), hl })
+    from = stop + 1
+  end
+  if from <= #footer then
+    table.insert(out, { footer:sub(from), "FloatFooter" })
+  end
+  return out
+end
+
 -- the keys of footer split into the rows above the border and the border's
 -- own footer, both right aligned in width cells; rows is empty when it fits
 local function split(footer, width)
@@ -42,20 +72,28 @@ local function split(footer, width)
 end
 
 -- nvim_open_win(buf, enter, config) for a float with border = "rounded" and
--- a footer. Returns the box's window; the keys' window closes with it
+-- a footer. config.footer_marks: keys to color ({ ["V changes"] = hl }).
+-- Returns the box's window; the keys' window closes with it
 function M.open(buf, enter, config)
+  local marks = config.footer_marks
+  config.footer_marks = nil
+  -- the color for a key that should stand out, like V changes in a Claude
+  -- ideas question when the run has a diff to show. Set here, not once: a
+  -- colorscheme change clears it
+  api.nvim_set_hl(0, "FloatKeysMark", { link = "DiagnosticOk", default = true })
   if not config.footer or vim.fn.strdisplaywidth(config.footer) <= config.width - 2 then
+    config.footer = config.footer and chunks(config.footer, marks)
     return api.nvim_open_win(buf, enter, config)
   end
   local rows, border = split(config.footer, config.width)
   if #rows == 0 then
-    config.footer = border
+    config.footer = chunks(border, marks)
     return api.nvim_open_win(buf, enter, config)
   end
   local keys = vim.tbl_extend("force", {}, config, {
     height = #rows,
     border = { "", "", "", "│", "╯", "─", "╰", "│" },
-    footer = border,
+    footer = chunks(border, marks),
     focusable = false,
     title = nil,
     title_pos = nil,
@@ -74,6 +112,12 @@ function M.open(buf, enter, config)
   vim.bo[kbuf].modifiable = false
   for i = 1, #rows do
     api.nvim_buf_set_extmark(kbuf, ns, i - 1, 0, { end_col = #rows[i], hl_group = "FloatFooter" })
+    for text, hl in pairs(marks or {}) do
+      local a = rows[i]:find(text, 1, true)
+      if a then
+        api.nvim_buf_set_extmark(kbuf, ns, i - 1, a - 1, { end_col = a - 1 + #text, hl_group = hl, priority = 5000 })
+      end
+    end
   end
   local kwin = api.nvim_open_win(kbuf, false, keys)
   -- its rows show the text's background, like the box above them

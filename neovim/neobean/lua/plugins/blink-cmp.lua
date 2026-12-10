@@ -254,13 +254,59 @@ return {
     --   use_proximity = false,
     -- }
 
-    -- Linking a note with [[ in markdown lists the newest notes first: items
-    -- whose label starts with a YYYY-MM-DD date (daily notes and their
-    -- headings, from markdown-oxide) are ordered by that date, newest on top,
-    -- then by fuzzy score like before. Items without a date go after the dated
-    -- ones. Everywhere else blink's default sort stays: score, then sort_text.
-    -- Before this, a link search showed 12-05 above 12-06 and 11-11 above
-    -- 10-20, only by fuzzy score and frecency
+    -- Linking a note with [[ in markdown sorts the list in this order, so the
+    -- ideas I'm looking for come first whatever case I type:
+    -- 1. Headings that contain what I typed after [[, in any case, above the
+    --    loose fuzzy matches (blink allows typos, so "telepro" also brought
+    --    "Script v1: why AI agents run slow")
+    -- 2. H2s (my ideas) above H3s (their reports), then H4 and so on, then
+    --    whole notes. markdown-oxide puts the heading in the item's
+    --    documentation ("`Heading Preview:`" then "## Title")
+    -- 3. Items whose label starts with a YYYY-MM-DD date (daily notes and
+    --    their headings) by that date, newest on top. Items without a date go
+    --    after the dated ones
+    -- 4. Fuzzy score like before
+    -- Everywhere else blink's default sort stays: score, then sort_text.
+    -- Before this a link search showed 12-05 above 12-06, and blink's fuzzy
+    -- score gives a bonus to letters typed in the same case, so typing
+    -- "telepro" put "Narrow teleprompter" above "Teleprompter text too wide"
+    -- and H3s above the H2 ideas
+
+    -- what's typed after the open [[, lowercase, set by sorts() below before
+    -- each sort
+    local link_query = ""
+    local function has_query(item)
+      return link_query ~= "" and item.label:lower():find(link_query, 1, true) ~= nil
+    end
+    local function query_first(a, b)
+      local qa, qb = has_query(a), has_query(b)
+      if qa ~= qb then
+        return qa
+      end
+    end
+
+    -- H2 = 0, H3..H6 = 3..6, H1 = 7, not a heading = 8
+    local level_cache = setmetatable({}, { __mode = "k" })
+    local function heading_rank(item)
+      local rank = level_cache[item]
+      if rank then
+        return rank
+      end
+      local doc = item.documentation
+      local text = type(doc) == "table" and doc.value or doc
+      local hashes = type(text) == "string" and text:match("^`Heading Preview:`%s*(#+)%s")
+      local level = hashes and #hashes
+      rank = (level == 2 and 0) or (level == 1 and 7) or level or 8
+      level_cache[item] = rank
+      return rank
+    end
+    local function h2_first(a, b)
+      local ra, rb = heading_rank(a), heading_rank(b)
+      if ra ~= rb then
+        return ra < rb
+      end
+    end
+
     local function newest_date(a, b)
       local da = a.label:match("^%d%d%d%d%-%d%d%-%d%d")
       local db = b.label:match("^%d%d%d%d%-%d%d%-%d%d")
@@ -273,7 +319,7 @@ return {
       return da > db
     end
     local default_sorts = { "score", "sort_text" }
-    local link_sorts = { newest_date, "score", "sort_text" }
+    local link_sorts = { query_first, h2_first, newest_date, "score", "sort_text" }
     opts.fuzzy = vim.tbl_deep_extend("force", opts.fuzzy or {}, {
       sorts = function()
         if vim.bo.filetype ~= "markdown" then
@@ -282,7 +328,9 @@ return {
         local col = vim.api.nvim_win_get_cursor(0)[2]
         local before = vim.api.nvim_get_current_line():sub(1, col)
         -- inside an open [[ that isn't closed yet
-        if before:match("%[%[[^%]]*$") then
+        local query = before:match("%[%[([^%]]*)$")
+        if query then
+          link_query = vim.trim(query):lower()
           return link_sorts
         end
         return default_sorts

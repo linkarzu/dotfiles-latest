@@ -727,6 +727,13 @@ vim.api.nvim_create_autocmd("RecordingLeave", {
 -- screens' terminals: Blink Shell puts it on the iPhone clipboard (mosh passes
 -- it along). The Mac's terminal gets it too, same text. Returns false when only
 -- one screen is attached
+--
+-- mosh skips a copy with the same text as the last one it passed (it syncs a
+-- clipboard state, not each copy), so copying a link, then something else on
+-- the iPhone, then the same link again left the other thing on the phone.
+-- Every other copy ends its base64 with a space: mosh sees new text, Blink
+-- ignores the space when it decodes. Tested on the iPhone 2026-12-10
+local phone_copy_space = false
 local function to_phone_clipboard(text)
   local ttys = 0
   for _, ui in ipairs(vim.api.nvim_list_uis()) do
@@ -737,7 +744,9 @@ local function to_phone_clipboard(text)
   if ttys < 2 then
     return false
   end
-  vim.api.nvim_ui_send(string.format("\027]52;c;%s\027\\", vim.base64.encode(text)))
+  phone_copy_space = not phone_copy_space
+  local data = vim.base64.encode(text) .. (phone_copy_space and " " or "")
+  vim.api.nvim_ui_send(string.format("\027]52;c;%s\027\\", data))
   return true
 end
 

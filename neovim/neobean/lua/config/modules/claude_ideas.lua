@@ -1868,7 +1868,8 @@ end
 -- transcript, and the folders Claude needs to read them (--add-dir). The
 -- note with the link's name first; when the heading isn't there (the idea
 -- was archived or moved to another day) any note under the notes root with
--- that H2. Images (![[...]]) and links to a whole note are left out. In
+-- that H2 (or H3: <leader>aN links a news radar story's H3). Images
+-- (![[...]]) and links to a whole note are left out. In
 -- sent: the module is at Lua's limit of 200 locals
 function sent.links(note, lines)
   local root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
@@ -1889,7 +1890,20 @@ function sent.links(note, lines)
       if bang == "" and stem and title ~= "" and not seen[link] then
         seen[link] = true
         local files = vim
-          .system({ "rg", "--files-with-matches", "--no-ignore", "--glob", "*.md", "-x", "-F", "## " .. title, root }, {
+          .system({
+            "rg",
+            "--files-with-matches",
+            "--no-ignore",
+            "--glob",
+            "*.md",
+            "-x",
+            "-F",
+            "-e",
+            "## " .. title,
+            "-e",
+            "### " .. title,
+            root,
+          }, {
             text = true,
           })
           :wait().stdout or ""
@@ -1902,7 +1916,7 @@ function sent.links(note, lines)
         if file then
           local note_text = lines_from(file)
           for row, text in ipairs(note_text) do
-            if text:match("^##%s+(.-)%s*$") == title then
+            if text:match("^###?%s+(.-)%s*$") == title then
               local next_row = row + 1
               while note_text[next_row] and blank(note_text[next_row]) do
                 next_row = next_row + 1
@@ -5502,9 +5516,29 @@ function M.new_linked()
     )
     return
   end
+  local stem = vim.fn.fnamemodify(name, ":t:r")
+  -- under an H3 of an H2 that isn't a Claude idea (the morning news radar's
+  -- stories, news_radar.py), the link goes to that H3: that story alone is
+  -- the context. In an idea the whole idea is, with its transcript
+  local sec = section(buf, head.row)
+  if not (sec and sec.meta and sec.meta.session) then
+    local h3, fence = nil, false
+    for r = head.row + 1, row do
+      local line = line_at(buf, r)
+      if line:match("^%s*```") or line:match("^%s*~~~") then
+        fence = not fence
+      elseif not fence then
+        h3 = line:match("^###%s+(.-)%s*$") or h3
+      end
+    end
+    if h3 then
+      M.new_section({ keymap = true, link = "[[" .. stem .. "#" .. h3 .. "]]" })
+      return
+    end
+  end
   M.new_section({
     keymap = true,
-    link = "[[" .. vim.fn.fnamemodify(name, ":t:r") .. "#" .. head.title .. "]]",
+    link = "[[" .. stem .. "#" .. head.title .. "]]",
   })
 end
 

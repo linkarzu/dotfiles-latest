@@ -1716,7 +1716,18 @@ local function on_request(client, line)
   end
   local checked = req.method == "edit" or req.method == "append" or req.method == "rename"
   local old = checked and api.nvim_buf_get_lines(idea.buf, 0, -1, false)
-  local good, result = pcall(handler, idea, req.params or {})
+  -- each edit, append or rename is one undo step of its own, and u stops
+  -- before taking it back (agent_undo.lua)
+  local good, result = pcall(function()
+    if not checked then
+      return handler(idea, req.params or {})
+    end
+    return require("config.modules.agent_undo").wrap(idea.buf, function()
+      return "Claude's edit in “" .. (idea.title or "?") .. "”"
+    end, function()
+      return handler(idea, req.params or {})
+    end)
+  end)
   if good and checked then
     -- Harper's warnings on the lines that changed go back with the answer,
     -- so Claude fixes its own mistakes before it finishes
@@ -2504,7 +2515,10 @@ local function finish(idea, code, stderr)
         end
       end
     end
-    log_prompts(idea, #compacted > 0 and (summary .. " (compacted " .. table.concat(compacted, ", ") .. ")") or summary)
+    -- one undo step u stops before, like Claude's edits (agent_undo.lua)
+    require("config.modules.agent_undo").wrap(idea.buf, "the log of Claude's run in “" .. (idea.title or "?") .. "”", function()
+      log_prompts(idea, #compacted > 0 and (summary .. " (compacted " .. table.concat(compacted, ", ") .. ")") or summary)
+    end)
     local text = idea.result or "Done"
     if lock then
       text = "⚠ The run ended but the writer lock it took is still held (" .. lock

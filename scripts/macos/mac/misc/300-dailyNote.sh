@@ -60,6 +60,12 @@ if [ "$mode" = "work" ]; then
   main_note_dir="${DAILY_NOTE_MAIN_NOTE_DIR:-$WORK_DAILY_NOTE_DIR}"
   kitty_sess_file="$WORK_DAILY_KITTY_SESSION_FILE"
   note_template="$work_note_template"
+elif [ "$mode" = "private" ]; then
+  # Kept off stream and out of the company OneDrive, in the private repo
+  main_repo_dir="$HOME/github/dotfiles-private/notes"
+  main_note_dir="$main_repo_dir/250-daily"
+  kitty_sess_file="$HOME/github/dotfiles-private/kitty/daily-private.kitty-session"
+  note_template="$personal_note_template"
 else
   main_repo_dir="$HOME/github/notes"
   main_note_dir="$HOME/github/notes/250-daily"

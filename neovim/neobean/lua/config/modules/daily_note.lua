@@ -6,6 +6,10 @@
 local M = {}
 
 M.personal_dir = vim.fn.expand("~/github/notes/250-daily")
+-- Private notes (daily-private session, ctrl+cmd+f12): kept off stream and
+-- out of the company OneDrive, in the private dotfiles repo (2026-12-10)
+M.private_root = vim.fn.expand("~/github/dotfiles-private/notes")
+M.private_dir = M.private_root .. "/250-daily"
 
 local function normalize_path(path)
   if type(path) ~= "string" or path == "" then
@@ -48,8 +52,12 @@ local function is_inside_path(path, root)
   return normalized_path == normalized_root or vim.startswith(normalized_path, normalized_root .. "/")
 end
 
--- Work daily notes when the cwd is inside the work notes, personal otherwise
+-- Work daily notes when the cwd is inside the work notes, private ones inside
+-- the private notes, personal otherwise
 function M.dir_for_cwd()
+  if is_inside_path(vim.fn.getcwd(), M.private_root) then
+    return M.private_dir
+  end
   local work_daily_note_dir = read_work_env_path("WORK_DAILY_NOTE_DIR")
   local work_main_dir = read_work_env_path("WORK_MAIN_DIR")
   local cwd = vim.fn.getcwd()
@@ -57,6 +65,15 @@ function M.dir_for_cwd()
     return work_daily_note_dir
   end
   return M.personal_dir
+end
+
+-- Where a notes tree starts: the private notes are a folder of the
+-- dotfiles-private repo, so its .git would be the whole repo
+function M.notes_root(path)
+  if is_inside_path(path, M.private_root) then
+    return M.private_root
+  end
+  return vim.fs.root(path, ".git")
 end
 
 -- Path of today's daily note, like 250-daily/2026/10-Oct/2026-10-07-Wednesday.md

@@ -3595,7 +3595,7 @@ end
 
 local function folders(note)
   local items = {}
-  local notes_root = vim.fs.root(note, ".git") or vim.fs.dirname(note)
+  local notes_root = require("config.modules.daily_note").notes_root(note) or vim.fs.dirname(note)
   table.insert(items, { label = "This note only", path = notes_root })
   -- network folders I work in are always listed, without a stat: the blog
   -- lives on storage3 (the blogpost kitty session and tmux C-o open it there,
@@ -3769,7 +3769,7 @@ end
 -- ─── new ideas go to today's daily note ────────────────────────────────────
 
 -- Today's daily note when buf is another day's daily note (same daily
--- folder, personal or work); nil for today's note and for other notes
+-- folder, personal, private or work); nil for today's note and for other notes
 local function today_note_for(buf)
   local path = vim.fs.normalize(api.nvim_buf_get_name(buf))
   if not vim.fn.fnamemodify(path, ":t"):match("^%d%d%d%d%-%d%d%-%d%d") then
@@ -3784,6 +3784,9 @@ local function today_note_for(buf)
     end
   end
   local found = check(daily_note.personal_dir)
+  if found == nil then
+    found = check(daily_note.private_dir)
+  end
   if found == nil then
     found = check(daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR"))
   end
@@ -6125,11 +6128,12 @@ end
 -- ;cl types "- @cl; " (a bullet, the way I write them), ;newcl starts a new
 -- idea (M.new_section), registered here like the ;livestream snippets so they
 -- go with the switch file too
--- The notes root of the daily notes I'm working in (personal or work, by
--- the cwd), where the pending count looks for ideas
+-- The notes root of the daily notes I'm working in (personal, private or
+-- work, by the cwd), where the pending count looks for ideas
 local function notes_root()
-  local dir = require("config.modules.daily_note").dir_for_cwd()
-  return vim.fs.root(dir, ".git") or dir
+  local daily_note = require("config.modules.daily_note")
+  local dir = daily_note.dir_for_cwd()
+  return daily_note.notes_root(dir) or dir
 end
 
 -- Counts the ideas that wait on me (sent.waiting: ended pending or have
@@ -6360,7 +6364,7 @@ function M.setup()
     local function under(dir)
       return dir and vim.startswith(path, vim.fs.normalize(dir) .. "/")
     end
-    if not under(daily_note.personal_dir) then
+    if not under(daily_note.personal_dir) and not under(daily_note.private_dir) then
       if work_dir == nil then
         work_dir = daily_note.read_work_env_path("WORK_DAILY_NOTE_DIR") or false
       end

@@ -156,6 +156,15 @@ def draw_title(data: dict) -> str:
         return wd
 
 
+# Session name background by session, palette slots so they follow the
+# colorscheme: daily-work orange (linkarzu_color08), daily-private pink
+# (linkarzu_color05), every other session purple (color4)
+session_colors = {
+    "daily-work": "color8",
+    "daily-private": "color5",
+}
+
+
 def current_session_name(os_window_id: int) -> str:
     tm = get_boss().os_window_map.get(os_window_id)
     if tm is None:
@@ -216,8 +225,11 @@ def draw_tab(
             orig = (screen.cursor.fg, screen.cursor.bg, screen.cursor.bold, screen.cursor.italic)
             tab_bg = orig[1]
             # color4 (linkarzu_color04) as the background, with the terminal
-            # background (linkarzu_color10) as the text color on top
-            sess_bg = as_rgb(color_as_int(get_options().color4))
+            # background (linkarzu_color10) as the text color on top. The
+            # work and private daily notes get their own color so I can tell
+            # them apart at a glance
+            sess_color = session_colors.get(sess_name, "color4")
+            sess_bg = as_rgb(color_as_int(getattr(get_options(), sess_color)))
             screen.cursor.fg = as_rgb(color_as_int(draw_data.default_bg))
             screen.cursor.bg = sess_bg
             screen.cursor.bold = True

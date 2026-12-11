@@ -190,6 +190,24 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+-- A file shown in a normal window gets the global 'wrap' (options.lua) back.
+-- Neovim gives a window that switches to a buffer the options of the last
+-- window that showed it, and floats (picker previews, snacks windows) are
+-- nowrap: once a float had shown the daily note, its window was nowrap, and
+-- with the phone attached (80 columns of text) the 80-char lines scrolled
+-- sideways and hid the left side (2026-12-11). A <leader>uw toggle lasts until
+-- the window switches buffers
+vim.api.nvim_create_autocmd("BufWinEnter", {
+  group = augroup("global_wrap"),
+  callback = function(args)
+    local win = vim.api.nvim_get_current_win()
+    if vim.bo[args.buf].buftype ~= "" or vim.api.nvim_win_get_config(win).relative ~= "" then
+      return
+    end
+    vim.wo[win].wrap = vim.go.wrap
+  end,
+})
+
 -- Auto-wrap while typing never breaks a [[wikilink]] in markdown, like the long
 -- ones markdown-oxide's completion inserts. gq still goes to LazyVim's
 -- formatexpr. See lua/config/modules/wikilink.lua

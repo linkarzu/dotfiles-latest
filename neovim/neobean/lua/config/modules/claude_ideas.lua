@@ -318,20 +318,29 @@ end
 -- its sub-entries (log_prompts). An "@cl;" at the log's top level is ignored
 local function prompt_blocks(buf, sec)
   local blocks = {}
+  -- Whether next_line still belongs to a request in the section's body: every
+  -- line down to the first blank line, a --- line, a code fence or a heading,
+  -- the sibling bullets of a "- @cl; ..." too. Its images and links reach that
+  -- far and those lines move to the log with it, so the gray "sent" mark and
+  -- the request text cover them as well (a plain "@cl;" right above a list
+  -- takes the list along, a blank line between them keeps it out)
+  local function reaches(next_line)
+    return not (blank(next_line) or divider(next_line) or sent.fence_line(next_line) or next_line:match("^#"))
+  end
   local lines = lines_of(buf, sec.body_first, sec.body_last + 1)
   local i, fence = 1, false
   while i <= #lines do
-    local text, need, indent
+    local text
     if sent.fence_line(lines[i]) then
       fence = not fence
     elseif not fence then
-      text, need, indent = parse_prompt(lines[i])
+      text = parse_prompt(lines[i])
     end
     if text then
       local first, parts = i, { text }
       while i < #lines do
         local next_line = lines[i + 1]
-        if is_prompt(next_line) or parse_new(next_line) or not continues(next_line, need, indent) then
+        if is_prompt(next_line) or parse_new(next_line) or not reaches(next_line) then
           break
         end
         i = i + 1

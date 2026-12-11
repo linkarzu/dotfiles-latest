@@ -584,6 +584,10 @@ checktime_timer:start(
   end)
 )
 
+-- OneDrive re-stamps a file about 2 s after each save (same text, new time),
+-- which made the daily-work note warn on autosave and ask to load the file
+require("config.modules.cloud_restamp").setup({ "~/Library/CloudStorage" })
+
 -- After a save in ~/github/notes, run the voice-inbox LaunchAgent right away,
 -- so the phone task page shows the change within seconds instead of on the
 -- next minute. Debounced because auto-save writes often. Only with a UI, the

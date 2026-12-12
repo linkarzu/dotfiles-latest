@@ -47,7 +47,7 @@ apple_restart=(
 # item before the logo, its label centered on the logo's column like the
 # calendar's date and time, and the logo moves up to make room.
 if ((SKETCHYBAR_ZOOM != 100)); then
-  apple_logo+=(icon.y_offset=5)
+  apple_logo+=(icon.y_offset=3)
   apple_zoom=(
     # No % sign, so the number stays under the logo and off the app icon
     label="${SKETCHYBAR_ZOOM}"
@@ -56,12 +56,14 @@ if ((SKETCHYBAR_ZOOM != 100)); then
     # Centers the 3 digits under the logo, a wider column put them over the app icon
     label.width=15
     label.align=center
-    label.y_offset=-11
+    label.y_offset=-9
     label.padding_left=0
     label.padding_right=0
     icon.drawing=off
-    padding_left=0
-    padding_right=0
+    # 1pt left, so the digits' center is the logo's center. The right padding
+    # gives it back, the logo stays where it was.
+    padding_left=-1
+    padding_right=1
     width=0
     click_script="$POPUP_CLICK_SCRIPT"
   )

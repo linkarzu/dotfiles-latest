@@ -3,8 +3,9 @@
 #Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/items/front_app.sh
 
 front_app=(
-  # The app icon and the logo and mic glyphs leave ITEM_GAP between them.
-  padding_left=0
+  # The app icon and the logo and mic glyphs leave ITEM_GAP between them. On the
+  # left that's from the zoom number under the logo, wider than the logo.
+  padding_left=1
   padding_right=0
   icon.padding_left=15
   icon.padding_right=0

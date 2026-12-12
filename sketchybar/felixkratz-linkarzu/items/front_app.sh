@@ -9,7 +9,8 @@ front_app=(
   icon.padding_left=15
   icon.padding_right=0
   label.padding_left=0
-  label.padding_right=10
+  # Only shows with 2+ windows, ITEM_GAP to the mic like the app icon without it
+  label.padding_right=$((ITEM_GAP - 2))
   label.y_offset=-7
   # The window count, under the app icon
   label.font="$STACKED_FONT"

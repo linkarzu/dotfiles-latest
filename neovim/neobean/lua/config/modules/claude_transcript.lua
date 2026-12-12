@@ -163,10 +163,10 @@ local function answers(item)
   local out = {}
   for _, q in ipairs(item.questions) do
     local a = item.result:match('"' .. vim.pesc(q) .. '"="(.-)"')
-    for line in item.result:gmatch("[^\n]+") do
-      if not a and vim.startswith(line, q .. ": ") then
-        a = line:sub(#q + 3)
-      end
+    -- a question can take several lines, its answer is the rest of its last
+    local at = not a and item.result:find(q .. ": ", 1, true)
+    if at and (at == 1 or item.result:sub(at - 1, at - 1) == "\n") then
+      a = item.result:sub(at + #q + 2):match("^[^\n]*")
     end
     table.insert(out, a)
   end

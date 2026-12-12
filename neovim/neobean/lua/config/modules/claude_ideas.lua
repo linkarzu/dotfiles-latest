@@ -4703,9 +4703,13 @@ local function view_render(v, keep)
     return
   end
   local lines, hls, rows, layout = {}, {}, {}, {}
+  -- a buffer line can't hold a newline: text with one (a multi-line
+  -- ask_user question, a label) takes one line per piece
   local function push(line, hl)
-    table.insert(lines, line)
-    hls[#lines] = hl
+    for _, l in ipairs(vim.split(line, "\n", { plain = true })) do
+      table.insert(lines, l)
+      hls[#lines] = hl
+    end
   end
 
   local function push_item(item)
@@ -4729,7 +4733,8 @@ local function view_render(v, keep)
       -- each answer under its question, or the whole reply after them all
       local paired = item.answers and #item.answers == #item.questions
       for i, q in ipairs(item.questions) do
-        push("● " .. q, "ClaudeIdeasQuestion")
+        -- its lines under the first one line up after the ●
+        push("● " .. q:gsub("\n([^\n])", "\n  %1"), "ClaudeIdeasQuestion")
         if paired then
           answer_lines(item.answers[i])
         end

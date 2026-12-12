@@ -1150,6 +1150,14 @@ local function show_text(o)
     footer = footer .. " " .. k[1] .. " " .. k[2] .. " ·"
   end
   footer = footer .. (o.on_goto and " q close · gh heading " or " q close ")
+  -- a footer wider than the box loses its start (R, C), Neovim cuts it from
+  -- the left: q and gh lose their words first, then every key its label
+  if vim.fn.strdisplaywidth(footer) > width - 2 then
+    footer = footer:gsub(" q close", " q"):gsub(" gh heading", " gh")
+  end
+  if vim.fn.strdisplaywidth(footer) > width - 2 then
+    footer = footer:gsub("(%S+) [^·]-%s·", "%1 ·")
+  end
   local win = open_box(buf, width, height, o.title, footer)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
@@ -1503,6 +1511,24 @@ local function show_result(idea, auto)
           end
         end,
       },
+      -- H: hand it off, like <leader>aH from its H2
+      {
+        "H",
+        "handoff",
+        function()
+          if goto_idea(idea) then
+            M.new_linked({ handoff = true })
+          end
+        end,
+      },
+      -- D: a pending answer marked done, like D in the K box
+      last.pending and {
+        "D",
+        "done",
+        function()
+          saved.done_key(idea, "Marked done with `D`")
+        end,
+      } or nil,
     },
     -- lualine stops showing it as done once I closed the box
     on_close = function()
@@ -6719,6 +6745,8 @@ end
 --   Uppercase both, a stray c or d in the box does nothing
 -- - N starts a new idea with this one linked as context, like <leader>aN
 --   (also while it works, and in the answer box)
+-- - H hands it off, like <leader>aH (not while it works). The answer box
+--   has H too, and D when the run ended pending (2026-12-12)
 -- Returns false when the cursor isn't in an idea, K falls back to the hover
 --
 -- An idea marked done (D here, <leader>aH): "- HH:MM <how> → Done" on top
@@ -6736,6 +6764,25 @@ function saved.mark_done(idea, how)
   save_note(idea.buf)
   refresh_pending()
   publish()
+end
+
+-- D in the K box and the answer box: the idea marked done when it's
+-- ◷ pending, a note when it isn't
+function saved.done_key(idea, how)
+  local pending = saved.dead_run(idea.session, saved.runs()) or idea.status == "pending" or idea.status == "stopped"
+  if idea.job or not pending then
+    vim.notify(idea.title .. (idea.job and ": Claude is working on it" or ": not pending"), vim.log.levels.INFO, { title = "Claude" })
+    return
+  end
+  saved.mark_done(idea, how)
+  local left = #pending_blocks(idea, idea_section(idea) or {})
+  vim.notify(
+    idea.title
+      .. ": marked done, u in the note takes it back"
+      .. (left > 0 and string.format(" (%d @cl; %s still not sent)", left, left == 1 and "line" or "lines") or ""),
+    vim.log.levels.INFO,
+    { title = "Claude" }
+  )
 end
 
 -- <leader>aH: the idea it hands off, nil (with a warning) while Claude works
@@ -6838,20 +6885,7 @@ function M.idea_box()
     if busy() then
       return
     end
-    local is_pending_now = dead or idea.status == "pending" or idea.status == "stopped"
-    if not is_pending_now then
-      vim.notify(idea.title .. ": not pending", vim.log.levels.INFO, { title = "Claude" })
-      return
-    end
-    saved.mark_done(idea, "Marked done with `K`")
-    local left = #pending_blocks(idea, idea_section(idea) or sec)
-    vim.notify(
-      idea.title
-        .. ": marked done, u in the note takes it back"
-        .. (left > 0 and string.format(" (%d @cl; %s still not sent)", left, left == 1 and "line" or "lines") or ""),
-      vim.log.levels.INFO,
-      { title = "Claude" }
-    )
+    saved.done_key(idea, "Marked done with `K`")
   end
   show_text({
     title = title,
@@ -6886,6 +6920,16 @@ function M.idea_box()
           end
         end,
       },
+      -- H: hand it off, like <leader>aH from its H2
+      not idea.job and {
+        "H",
+        "handoff",
+        function()
+          if goto_idea(idea) then
+            M.new_linked({ handoff = true })
+          end
+        end,
+      } or nil,
     }),
   })
   return true

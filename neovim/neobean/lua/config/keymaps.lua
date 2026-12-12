@@ -2406,6 +2406,20 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
   local claude_ideas = require("config.modules.claude_ideas")
   claude_ideas.setup()
   vim.keymap.set("n", "<leader>aa", claude_ideas.summon, { desc = "[P]Send this idea's @claude lines" })
+  -- Ctrl-s sends too, in normal and insert mode, when the cursor is under an
+  -- idea with @claude lines (or on an @newcl; block); anywhere else it saves
+  -- like LazyVim's <C-s>. summon saves the note itself before it sends. The
+  -- ask boxes and the Harper picker keep their own buffer <C-s>
+  vim.keymap.set({ "n", "i" }, "<C-s>", function()
+    if not claude_ideas.can_send() then
+      vim.api.nvim_feedkeys(vim.keycode("<cmd>w<cr><esc>"), "n", false)
+      return
+    end
+    -- leave insert mode first, so the save that formats the note runs on a
+    -- normal mode buffer, like <leader>aa
+    vim.cmd("stopinsert")
+    vim.schedule(claude_ideas.summon)
+  end, { desc = "[P]Send this idea's @claude lines, or save" })
   vim.keymap.set("n", "<leader>aq", claude_ideas.answer, { desc = "[P]Answer waiting question, or show the last answer" })
   vim.keymap.set("n", "<leader>al", claude_ideas.conversation, { desc = "[P]Conversation sidebar" })
   vim.keymap.set("n", "<leader>af", claude_ideas.float, { desc = "[P]This idea in a float" })

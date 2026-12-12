@@ -4459,6 +4459,21 @@ local function new_idea(buf, block)
   end)
 end
 
+-- Whether the cursor is on something summon would send: an @newcl; block,
+-- or an idea's H2 (not Daily Note) with @claude lines in it. Ctrl-s sends
+-- then and saves everywhere else (config/keymaps.lua). Only reads the buffer
+function M.can_send(buf)
+  buf = buf or api.nvim_get_current_buf()
+  if vim.bo[buf].filetype ~= "markdown" or api.nvim_buf_get_name(buf) == "" then
+    return false
+  end
+  if new_block_at_cursor(buf) then
+    return true
+  end
+  local sec = section_at_cursor(buf)
+  return sec ~= nil and not skip_titles[sec.title] and #prompt_blocks(buf, sec) > 0
+end
+
 function M.summon()
   acknowledge()
   local buf = api.nvim_get_current_buf()

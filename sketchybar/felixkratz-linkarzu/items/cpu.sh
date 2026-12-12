@@ -36,7 +36,7 @@ cpu_top=(
 )
 
 cpu_process=(
-  label.font="$FONT:Semibold:7"
+  label.font="$STACKED_FONT"
   label=CPU
   label.drawing=$SHOW_CPU_PROCESS
   label.y_offset=7

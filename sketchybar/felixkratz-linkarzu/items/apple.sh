@@ -5,7 +5,6 @@ POPUP_CLICK_SCRIPT="/opt/homebrew/bin/hs -c 'if applePopup then applePopup.toggl
 
 apple_logo=(
   icon=$APPLE
-  icon.font="$FONT:Black:16.0"
   # Here you can change the icon color
   icon.color=$GREEN
   padding_right=0
@@ -51,7 +50,7 @@ if ((SKETCHYBAR_ZOOM != 100)); then
   apple_logo+=(icon.y_offset=5)
   apple_zoom=(
     label="${SKETCHYBAR_ZOOM}%"
-    label.font="$FONT:Bold:8"
+    label.font="$STACKED_FONT"
     label.color=$GREEN
     label.width=21
     label.align=center

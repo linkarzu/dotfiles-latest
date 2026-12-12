@@ -16,7 +16,7 @@ CLAUDE_USAGE_CLICK_SCRIPT="$PLUGIN_DIR/usage_click.sh claude_usage.frame; sketch
 claude_usage_frame_padding_right=$((ITEM_GAP + 2))
 claude_usage_width=51
 claude_usage_overlay_padding=$((-claude_usage_width + claude_usage_frame_padding_right))
-claude_usage_font="$FONT:Bold:8"
+claude_usage_font="$STACKED_FONT"
 
 claude_usage_frame=(
   width=$claude_usage_width

@@ -30,10 +30,8 @@ volume_icon=(
   icon.width=0
   icon.align=left
   icon.color=$WHITE
-  icon.font="$FONT:Regular:14.0"
   label.width=20
   label.align=left
-  label.font="$FONT:Regular:14.0"
   popup.align=center
   popup.height=30
 )

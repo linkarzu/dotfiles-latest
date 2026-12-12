@@ -12,7 +12,7 @@ mikrotik=(
   padding_right=0
   label.padding_right=2
   label.y_offset=0
-  label.font="$FONT:Regular:12.0"
+  label.font="$SINGLE_FONT"
   script="$PLUGIN_DIR/mikrotik.sh"
 )
 
@@ -20,7 +20,7 @@ mikrotik_download=(
   updates=off
   icon.drawing=off
   label.drawing=on
-  label.font="$FONT:Regular:8.0"
+  label.font="$STACKED_FONT"
   label.align=left
   label.y_offset=3
   label.padding_left=0
@@ -36,7 +36,7 @@ mikrotik_upload=(
   width=0
   icon.drawing=off
   label.drawing=on
-  label.font="$FONT:Regular:8.0"
+  label.font="$STACKED_FONT"
   label.align=left
   label.y_offset=-7
   label.padding_left=0

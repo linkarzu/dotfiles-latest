@@ -10,7 +10,6 @@ host_hand=(
   update_freq=2
   drawing=off
   icon=""
-  icon.font="$FONT:Bold:15.0"
   icon.color=$GREY
   label.drawing=off
   icon.padding_right=6

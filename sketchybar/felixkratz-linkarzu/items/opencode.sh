@@ -11,7 +11,6 @@ opencode_item=(
   # The claude frame's overlays end short of it, this keeps the bot ITEM_GAP off its border.
   padding_right=$((ITEM_GAP + 3))
   icon="󰚩"
-  icon.font="$FONT:Bold:15.0"
   icon.color=$GREY
   icon.width=0
   icon.align=left
@@ -19,7 +18,7 @@ opencode_item=(
   icon.padding_right=0
   icon.y_offset=6
   label="0"
-  label.font="$FONT:Black:9.0"
+  label.font="$STACKED_FONT"
   label.width=$opencode_width
   label.align=center
   label.padding_left=-$opencode_logo_indent

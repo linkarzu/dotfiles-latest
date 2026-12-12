@@ -61,8 +61,9 @@ MIC_LABEL="$MAIN_MIC_NAME-$MIC_VOLUME"
 # echo "MIC_LABEL=$MIC_LABEL" >>/tmp/mic.sh.log
 
 # The output label is a zero-width overlay item, so move it left from the end of
-# the mic label. These values match the current 12pt/8pt monospace-ish fonts.
-OUTPUT_PADDING_LEFT=$((-((${#MIC_LABEL} * 7 + ${#OUTPUT_LABEL} * 5) / 2 + 1)))
+# the mic label. A Meslo character is 0.6 of the font size wide: 6.6pt for the
+# 11pt mic label (SINGLE_FONT), 4.8pt for the 8pt output (STACKED_FONT).
+OUTPUT_PADDING_LEFT=$((-((${#MIC_LABEL} * 66 + ${#OUTPUT_LABEL} * 48) / 20 + 1)))
 
 # This comes from an exported variable
 # echo "MIC_LEVEL=$MIC_LEVEL" >>/tmp/mic.sh.log

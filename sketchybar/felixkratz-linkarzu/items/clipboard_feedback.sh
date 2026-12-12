@@ -5,7 +5,6 @@ clipboard_feedback=(
   icon.drawing=off
   label="COPY"
   label.color="$GREEN"
-  label.font="$FONT:Bold:10.0"
   label.padding_left=4
   label.padding_right=4
   background.drawing=on

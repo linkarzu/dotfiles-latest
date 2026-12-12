@@ -9,7 +9,7 @@ mic=(
   label.drawing=on
   padding_right=2
   label.padding_right=0
-  label.font="$FONT:Regular:12.0"
+  label.font="$SINGLE_FONT"
   label.y_offset=4
   icon.y_offset=0
   script="$PLUGIN_DIR/mic.sh"
@@ -21,7 +21,7 @@ mic_output=(
   width=0
   icon.drawing=off
   label.drawing=on
-  label.font="$FONT:Regular:8.0"
+  label.font="$STACKED_FONT"
   label.align=left
   label.y_offset=-8
   # If you wanna modify the left and right padding of the output device, modify

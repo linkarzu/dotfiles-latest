@@ -2,7 +2,6 @@
 
 battery=(
   script="$PLUGIN_DIR/battery.sh"
-  icon.font="$FONT:Regular:19.0"
   padding_right=1
   padding_left=0
   label.drawing=on

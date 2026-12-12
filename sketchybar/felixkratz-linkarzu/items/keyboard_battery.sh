@@ -19,8 +19,8 @@ keyboard_width=51
 # from its left edge, with the L and R just before them.
 keyboard_levels_width=$((keyboard_width - 23))
 keyboard_overlay_padding=$((-keyboard_width + keyboard_frame_padding_right))
-keyboard_title_font="$FONT:Bold:8"
-keyboard_level_font="$FONT:Bold:8"
+keyboard_title_font="$STACKED_FONT"
+keyboard_level_font="$STACKED_FONT"
 
 # The plugin starts this again, see plugins/keyboard_battery.sh.
 pkill -f '/keyboard-battery --watch-layer$'

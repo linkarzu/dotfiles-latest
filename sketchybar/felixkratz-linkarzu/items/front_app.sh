@@ -11,10 +11,8 @@ front_app=(
   label.padding_left=0
   label.padding_right=10
   label.y_offset=-7
-  # Using "JetBrainsMono Nerd Font"
-  label.font="$FONT:Bold:14.0"
-  # Using default "SF Pro"
-  # label.font="$FONT:Black:13.0"
+  # The window count, under the app icon
+  label.font="$STACKED_FONT"
   icon.background.drawing=on
   display=active
   script="$PLUGIN_DIR/front_app.sh"

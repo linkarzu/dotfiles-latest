@@ -5,7 +5,6 @@
 
 dnd=(
   updates=on
-  label.font="$FONT:Regular:8.0"
   update_freq=10
   padding_right=2
   padding_left=4

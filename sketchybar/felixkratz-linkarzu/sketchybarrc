@@ -16,6 +16,15 @@ PLUGIN_DIR="$CONFIG_DIR/plugins" # Directory where all the plugin scripts are st
 # FONT="JetBrainsMono Nerd Font"
 FONT="MesloLGM Nerd Font"
 
+# The bar's three fonts, all Bold: MesloLGM only has Regular and Bold, any other
+# style (Semibold, Black, Heavy) falls back to Helvetica. Text that shares the bar's
+# height with another line (graphs, the claude and forager frames, the mic device,
+# the speeds, the clock) is STACKED, text alone on its line is SINGLE, glyphs are
+# ICON. The few glyphs drawn inside a frame keep the size that fits it.
+STACKED_FONT="$FONT:Bold:8"
+SINGLE_FONT="$FONT:Bold:11"
+ICON_FONT="$FONT:Bold:14"
+
 # All paddings use this value (icon, label, background), default is 3 but I
 # decreased it
 PADDINGS=1
@@ -38,9 +47,8 @@ USAGE_GRAPH_WIDTH=$(((75 * USAGE_GRAPH_WIDTH_PERCENT + 50) / 100))
 USAGE_GRAPH_COLOR=$MAGENTA
 USAGE_GRAPH_SECONDARY_COLOR=$BLUE
 USAGE_GRAPH_BORDER_COLOR=0xff${linkarzu_color15#\#}
-# Bold, the font only has Regular and Bold, any other style falls back to Helvetica.
-USAGE_TOP_FONT="$FONT:Bold:8"
-USAGE_PERCENT_FONT="$FONT:Bold:9"
+USAGE_TOP_FONT="$STACKED_FONT"
+USAGE_PERCENT_FONT="$STACKED_FONT"
 # Gap after the letter on a graph or a keyboard row. Thinner than a space, which is a
 # full cell in a monospace font: the letter is the item's icon and the value its label.
 USAGE_LETTER_GAP=2
@@ -86,11 +94,11 @@ sketchybar --bar "${bar[@]}"
 # Setting up default values
 defaults=(
   updates=when_shown
-  icon.font="$FONT:Bold:14.0"
+  icon.font="$ICON_FONT"
   icon.color=$ICON_COLOR
   icon.padding_left=$PADDINGS
   icon.padding_right=$PADDINGS
-  label.font="$FONT:Semibold:13.0"
+  label.font="$SINGLE_FONT"
   label.color=$LABEL_COLOR
   label.padding_left=$PADDINGS
   label.padding_right=$PADDINGS

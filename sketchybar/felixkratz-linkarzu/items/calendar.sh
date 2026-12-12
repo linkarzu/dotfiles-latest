@@ -2,10 +2,10 @@
 
 # Keep the date and time in a shared column so the time stays centered below it.
 # Just wider than "Sat 261212", so the space around the centered date is ITEM_GAP.
-calendar_width=65
+calendar_width=58
 
 calendar_date=(
-  label.font="$FONT:Black:11.0"
+  label.font="$STACKED_FONT"
   label="Mon 000000"
   label.width=$calendar_width
   label.align=center
@@ -20,7 +20,7 @@ calendar_date=(
 )
 
 calendar_time=(
-  label.font="$FONT:Black:11.0"
+  label.font="$STACKED_FONT"
   label="00:00"
   label.width=$calendar_width
   label.align=center

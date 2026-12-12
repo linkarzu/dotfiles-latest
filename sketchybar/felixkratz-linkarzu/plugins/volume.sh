@@ -2,18 +2,14 @@
 
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/plugins/volume.sh
 
-WIDTH=100
-# Scales slider.width by the sketchybar zoom (zoom.sh)
-source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
-# The newest volume_change invocation owns the collapse. Comparing percentages
-# could leave the slider open when overlapping events (e.g. an output device
-# switch under load) finished out of order.
+# The slider is in volume_icon's popup (items/volume.sh). A volume change opens
+# the popup for 2 seconds. The newest volume_change invocation owns the close,
+# comparing percentages could leave it open when overlapping events (e.g. an
+# output device switch under load) finished out of order. volume_click.sh
+# deletes the token when you open the popup with a click, so it stays open.
 TOKEN_FILE="/tmp/sketchybar_volume_slider.token"
 
 volume_change() {
-  TOKEN="$$-$RANDOM"
-  echo "$TOKEN" >"$TOKEN_FILE"
-
   source "$CONFIG_DIR/icons.sh"
   case $INFO in
   [6-9][0-9] | 100)
@@ -45,16 +41,24 @@ volume_change() {
   sketchybar --set volume_icon icon=$ICON \
     --set $NAME slider.percentage=$INFO
 
-  INITIAL_WIDTH="$(sketchybar --query $NAME | jq -r ".slider.width")"
-  if [ "$INITIAL_WIDTH" != "$WIDTH" ]; then
-    sketchybar --animate tanh 30 --set $NAME slider.width=$WIDTH
+  # Opened with a click (no token): only the slider moves, it stays open
+  POPUP="$(sketchybar --query volume_icon | jq -r ".popup.drawing")"
+  if [ "$POPUP" = "on" ] && [ ! -f "$TOKEN_FILE" ]; then
+    return
   fi
+
+  TOKEN="$$-$RANDOM"
+  echo "$TOKEN" >"$TOKEN_FILE"
+  # Only the slider, not the output devices a right click added
+  sketchybar --remove '/volume.device\.*/' \
+    --set volume_icon popup.drawing=on
 
   sleep 2
 
-  # Collapse only if no newer volume change arrived while sleeping
+  # Close only if no newer volume change or click arrived while sleeping
   if [ "$(cat "$TOKEN_FILE" 2>/dev/null)" = "$TOKEN" ]; then
-    sketchybar --animate tanh 30 --set $NAME slider.width=0
+    rm -f "$TOKEN_FILE"
+    sketchybar --set volume_icon popup.drawing=off
   fi
 }
 

@@ -2,12 +2,18 @@
 
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/items/volume.sh
 
+# The slider lives in volume_icon's popup, under the bar, so showing it doesn't
+# push the other items. plugins/volume.sh opens the popup for 2 seconds on each
+# volume change, a left click on the speaker toggles it, a right click adds the
+# output devices under it.
 volume_slider=(
   script="$PLUGIN_DIR/volume.sh"
   updates=on
   label.drawing=off
   icon.drawing=off
-  padding_right=0
+  padding_left=10
+  padding_right=10
+  slider.width=100
   slider.highlight_color=$BLUE
   slider.background.height=5
   slider.background.corner_radius=3
@@ -27,6 +33,8 @@ volume_icon=(
   label.width=22
   label.align=left
   label.font="$FONT:Regular:14.0"
+  popup.align=center
+  popup.height=30
 )
 
 status_bracket=(
@@ -44,13 +52,13 @@ else
   volume_icon[2]="icon=$VOLUME_100"
 fi
 
-sketchybar --add slider volume right \
+sketchybar --add item volume_icon right \
+  --set volume_icon "${volume_icon[@]}" \
+  \
+  --add slider volume popup.volume_icon \
   --set volume "${volume_slider[@]}" \
   --subscribe volume volume_change \
-  mouse.clicked \
-  \
-  --add item volume_icon right \
-  --set volume_icon "${volume_icon[@]}"
+  mouse.clicked
 
 sketchybar --add bracket status brew github.bell wifi volume_icon \
   --set status "${status_bracket[@]}"

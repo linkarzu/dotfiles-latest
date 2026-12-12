@@ -2,25 +2,14 @@
 
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/plugins/volume_click.sh
 
-WIDTH=100
-# Scales slider.width by the sketchybar zoom (zoom.sh)
-source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
+# The volume slider is in this item's popup (items/volume.sh). Deleting the
+# token keeps a popup opened by a volume change from closing under the click.
+rm -f /tmp/sketchybar_volume_slider.token
 
-detail_on() {
-	sketchybar --animate tanh 30 --set volume slider.width=$WIDTH
-}
-
-detail_off() {
-	sketchybar --animate tanh 30 --set volume slider.width=0
-}
-
+# Left click: the popup with only the slider
 toggle_detail() {
-	INITIAL_WIDTH=$(sketchybar --query volume | jq -r ".slider.width")
-	if [ "$INITIAL_WIDTH" -eq "0" ]; then
-		detail_on
-	else
-		detail_off
-	fi
+	sketchybar --remove '/volume.device\.*/' \
+		--set "$NAME" popup.drawing=toggle
 }
 
 toggle_devices() {

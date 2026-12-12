@@ -11,7 +11,7 @@ SCRIPT = Path(__file__).with_name("yabai_restart.sh")
 
 
 class YabaiRestartTests(unittest.TestCase):
-    def run_restart(self, yabai_script: str, *, ready_timeout: str = "1"):
+    def run_restart(self, yabai_script: str, *, ready_timeout: str = "1", lock_pid: str | None = None):
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             marker = temp / "config-ready"
@@ -20,6 +20,10 @@ class YabaiRestartTests(unittest.TestCase):
             notification_log = temp / "notification.log"
             yabai = temp / "yabai"
             osascript = temp / "osascript"
+            restart_lock = temp / "restart-lock"
+            if lock_pid is not None:
+                restart_lock.mkdir()
+                (restart_lock / "pid").write_text(lock_pid + "\n", encoding="utf-8")
             yabai.write_text(yabai_script, encoding="utf-8")
             osascript.write_text(
                 f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >>{notification_log!s}\n",
@@ -33,6 +37,7 @@ class YabaiRestartTests(unittest.TestCase):
                 "OSASCRIPT_BIN": str(osascript),
                 "YABAI_CONFIG_READY_MARKER": str(marker),
                 "YABAI_RESTART_LOG": str(restart_log),
+                "YABAI_RESTART_LOCK": str(restart_lock),
                 "YABAI_RESTART_READY_TIMEOUT_SECONDS": ready_timeout,
                 "YABAI_RESTART_POLL_SECONDS": "0.01",
                 "TEST_MARKER": str(marker),
@@ -46,6 +51,7 @@ class YabaiRestartTests(unittest.TestCase):
                 timeout=5,
                 env=environment,
             )
+            self.lock_left = restart_lock.exists()
             return (
                 completed,
                 restart_log.read_text(encoding="utf-8"),
@@ -94,6 +100,39 @@ exit 0
         self.assertIn("status=timeout", restart_log)
         self.assertIn("observed=config-incomplete", restart_log)
         self.assertIn("Yabai restart failed", notification_log)
+
+    def test_press_while_a_restart_runs_is_skipped(self):
+        completed, restart_log, yabai_log, notification_log = self.run_restart(
+            """#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$TEST_YABAI_LOG"
+exit 0
+""",
+            lock_pid=str(os.getpid()),
+        )
+
+        self.assertEqual(completed.returncode, 0)
+        self.assertEqual(yabai_log, "")
+        self.assertIn("status=skipped observed=restart-already-running", restart_log)
+        self.assertIn("Yabai restart already running", notification_log)
+        self.assertTrue(self.lock_left)
+
+    def test_stale_lock_is_taken_over_and_released(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        completed, restart_log, _yabai_log, _notification_log = self.run_restart(
+            """#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$TEST_YABAI_LOG"
+if [[ "$1" == "--restart-service" ]]; then
+  touch "$TEST_MARKER"
+fi
+exit 0
+""",
+            lock_pid=str(dead.pid),
+        )
+
+        self.assertEqual(completed.returncode, 0)
+        self.assertIn("config-complete-and-two-consecutive-window-queries", restart_log)
+        self.assertFalse(self.lock_left)
 
 
 if __name__ == "__main__":

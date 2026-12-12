@@ -14,7 +14,11 @@ export PATH="/opt/homebrew/bin:$PATH"
 
 config_ready_marker="${YABAI_CONFIG_READY_MARKER:-/tmp/yabai_linkarzu.config-ready}"
 restart_log="${YABAI_RESTART_LOG:-/tmp/yabai_linkarzu.restart.log}"
-ready_timeout_seconds="${YABAI_RESTART_READY_TIMEOUT_SECONDS:-5}"
+restart_lock="${YABAI_RESTART_LOCK:-/tmp/yabai_linkarzu.restart-lock}"
+# Right after boot launchd takes a while to bring yabai up, 5s wasn't enough
+# for either wait (2026-12-12)
+restart_command_timeout_seconds="${YABAI_RESTART_COMMAND_TIMEOUT_SECONDS:-15}"
+ready_timeout_seconds="${YABAI_RESTART_READY_TIMEOUT_SECONDS:-15}"
 poll_seconds="${YABAI_RESTART_POLL_SECONDS:-0.1}"
 yabai_bin="${YABAI_BIN:-yabai}"
 timeout_bin="${TIMEOUT_BIN:-timeout}"
@@ -38,6 +42,26 @@ notify_failure() {
   "$osascript_bin" -e 'display notification "Yabai restart failed; see /tmp/yabai_linkarzu.restart.log" with title "Yabai"' || true
 }
 
+# One restart at a time. Each press runs another `launchctl kickstart -k`,
+# which kills the yabai the previous press was still starting, and the ones a
+# timeout left behind piled up (2026-12-12). mkdir is atomic; a lock whose pid
+# is gone was left by a killed run and gets taken over
+if ! mkdir "$restart_lock" 2>/dev/null; then
+  lock_pid="$(cat "$restart_lock/pid" 2>/dev/null)"
+  if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null; then
+    log_restart "skipped" "observed=restart-already-running pid=$lock_pid"
+    "$osascript_bin" -e 'display notification "Yabai restart already running" with title "Yabai"' || true
+    exit 0
+  fi
+  rm -rf "$restart_lock"
+  if ! mkdir "$restart_lock" 2>/dev/null; then
+    log_restart "skipped" "observed=restart-lock-taken"
+    exit 0
+  fi
+fi
+printf '%s\n' "$$" >"$restart_lock/pid"
+trap 'rm -rf "$restart_lock"' EXIT
+
 log_restart "start" "expected=config-complete-and-two-consecutive-window-queries"
 if ! rm -f "$config_ready_marker"; then
   log_restart "failure" "operation=clear-config-ready-marker"
@@ -45,7 +69,7 @@ if ! rm -f "$config_ready_marker"; then
   exit 1
 fi
 
-"$timeout_bin" 5 "$yabai_bin" --restart-service
+"$timeout_bin" "$restart_command_timeout_seconds" "$yabai_bin" --restart-service
 exit_status=$?
 if ((exit_status != 0)); then
   log_restart "failure" "operation=restart-command exit_status=$exit_status"

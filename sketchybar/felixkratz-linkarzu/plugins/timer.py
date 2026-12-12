@@ -58,6 +58,14 @@ RED = str("0xffed8796")
 PID_FILE = "/tmp/sketchybar_timer.pid"
 READY_FILE = "/tmp/sketchybar_timer.ready"
 STANDING_SEQUENCE_STOP_HOUR = 20
+# Glyphs that stand in for a phase name in the bar, so a running timer stays narrow
+# at a big zoom. The plain timer and stopwatch get no prefix, the item's stopwatch
+# icon already says what it is.
+PHASE_GLYPHS = {
+    "stand": "\U000f064d",  # md-human_male
+    "sit": "\U000f0482",  # md-seat_recline_normal
+    "timer": "",
+}
 
 
 # main function:
@@ -260,7 +268,7 @@ def stopwatch(start_time):
         current_time = int(time.time())
         delta = current_time - start_time
 
-        set_timer_label("Timer: " + format_seconds(delta), WHITE)
+        set_timer_label(format_seconds(delta), WHITE)
 
         time.sleep(1)
 
@@ -319,9 +327,17 @@ def count_down(start_time, end_time, label="Timer"):
         else:
             color = WHITE
 
-        set_timer_label(label + ": " + format_seconds(delta), color)
+        set_timer_label(phase_prefix(label) + format_seconds(delta), color)
 
         time.sleep(1)
+
+
+def phase_prefix(label):
+    """'Stand' -> its glyph and a space, 'Timer' -> nothing, other names keep 'Name: '."""
+    glyph = PHASE_GLYPHS.get(label.strip().lower())
+    if glyph is None:
+        return label + ": "
+    return glyph + " " if glyph else ""
 
 
 def set_timer_label(label, color=None):

@@ -18,6 +18,12 @@ class TimerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "greater than zero"):
             timer.parse_sequence("Sit:0")
 
+    def test_phase_prefix_uses_glyphs_for_sit_and_stand(self):
+        self.assertEqual(timer.phase_prefix("Stand"), "\U000f064d ")
+        self.assertEqual(timer.phase_prefix("sit"), "\U000f0482 ")
+        self.assertEqual(timer.phase_prefix("Timer"), "")
+        self.assertEqual(timer.phase_prefix("Focus"), "Focus: ")
+
     def test_stop_running_verifies_process_exit_before_removing_pid(self):
         running_checks = iter([True] * 23)
         with (

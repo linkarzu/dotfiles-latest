@@ -11,7 +11,7 @@ KEYBOARD_CLICK_SCRIPT="$PLUGIN_DIR/usage_click.sh keyboard.frame; sketchybar --t
 
 # Shift zero-width labels back over the frame. Less than the graphs' overlay: a
 # plain item's right padding already counts, a graph's doesn't.
-keyboard_frame_padding_right=4
+keyboard_frame_padding_right=$((ITEM_GAP - 2))
 # Wider than the graphs. Under the keyboard name there are three columns: the layer
 # icon, the L and R rows, and the mouse.
 keyboard_width=51

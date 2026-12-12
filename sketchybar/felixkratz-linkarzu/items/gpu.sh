@@ -7,7 +7,8 @@ GPU_CLICK_SCRIPT="ACTIVITY_MONITOR_CLICK_SCRIPT=\"$ACTIVITY_MONITOR_CLICK_SCRIPT
 GPU_POPUP_PROCS=8
 
 # Shift zero-width labels back over the graph, including its right padding.
-gpu_graph_padding_right=4
+# The graph to the right adds its PADDINGS on its left side.
+gpu_graph_padding_right=$((ITEM_GAP - PADDINGS))
 gpu_overlay_padding=$((-USAGE_GRAPH_WIDTH - PADDINGS))
 
 # GPU name and the average of the GPU temperature sensors.

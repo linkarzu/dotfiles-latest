@@ -24,13 +24,14 @@ volume_slider=(
 
 volume_icon=(
   click_script="$PLUGIN_DIR/volume_click.sh"
-  padding_left=10
+  # Margin inside the speaker/battery/wifi/brew box, before the speaker.
+  padding_left=3
   icon=$VOLUME_100
   icon.width=0
   icon.align=left
   icon.color=$WHITE
   icon.font="$FONT:Regular:14.0"
-  label.width=22
+  label.width=20
   label.align=left
   label.font="$FONT:Regular:14.0"
   popup.align=center

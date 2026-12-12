@@ -7,7 +7,8 @@ CPU_CLICK_SCRIPT="ACTIVITY_MONITOR_CLICK_SCRIPT=\"$ACTIVITY_MONITOR_CLICK_SCRIPT
 CPU_POPUP_APPS=8
 
 # Shift zero-width labels back over the graph, including its right padding.
-cpu_graph_padding_right=6
+# The speaker/battery/wifi/brew box to the right starts right at its edge.
+cpu_graph_padding_right=$ITEM_GAP
 cpu_overlay_padding=$((-USAGE_GRAPH_WIDTH - PADDINGS))
 
 # The top line shows the top CPU process instead of "cpu <temp>" when

@@ -4,7 +4,8 @@
 DISK_WIDTH=20
 
 # Shift zero-width labels back over the graph, including its right padding.
-disk_graph_padding_right=4
+# The graph to the right adds its PADDINGS on its left side.
+disk_graph_padding_right=$((ITEM_GAP - PADDINGS))
 disk_overlay_padding=$((-DISK_WIDTH - PADDINGS))
 
 disk_top=(

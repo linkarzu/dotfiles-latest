@@ -20,6 +20,13 @@ FONT="MesloLGM Nerd Font"
 # decreased it
 PADDINGS=1
 
+# Gap between two items next to each other, the same everywhere so the bar looks
+# even. It's the gap you see, between the glyphs or box borders, at 100% zoom (the
+# zoom scales it like any other padding). Each item's padding is set from it, minus
+# what the item already adds on that side (its icon or label padding, a glyph's
+# side bearing, the neighbor's PADDINGS).
+ITEM_GAP=4
+
 # Set to 100 for the original graph width; 50 makes CPU, RAM and GPU graphs half as wide.
 USAGE_GRAPH_WIDTH_PERCENT=40
 USAGE_GRAPH_WIDTH=$(((75 * USAGE_GRAPH_WIDTH_PERCENT + 50) / 100))

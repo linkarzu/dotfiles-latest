@@ -7,7 +7,8 @@ RAM_CLICK_SCRIPT="ACTIVITY_MONITOR_CLICK_SCRIPT=\"$ACTIVITY_MONITOR_CLICK_SCRIPT
 RAM_POPUP_APPS=8
 
 # Shift zero-width labels back over the graph, including its right padding.
-ram_graph_padding_right=4
+# The graph to the right adds its PADDINGS on its left side.
+ram_graph_padding_right=$((ITEM_GAP - PADDINGS))
 ram_overlay_padding=$((-USAGE_GRAPH_WIDTH - PADDINGS))
 
 # RAM name and swap used, the swap color follows memory pressure.

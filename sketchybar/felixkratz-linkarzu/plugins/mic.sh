@@ -62,7 +62,7 @@ MIC_LABEL="$MAIN_MIC_NAME-$MIC_VOLUME"
 
 # The output label is a zero-width overlay item, so move it left from the end of
 # the mic label. These values match the current 12pt/8pt monospace-ish fonts.
-OUTPUT_PADDING_LEFT=$((-((${#MIC_LABEL} * 7 + ${#OUTPUT_LABEL} * 5) / 2 + 5)))
+OUTPUT_PADDING_LEFT=$((-((${#MIC_LABEL} * 7 + ${#OUTPUT_LABEL} * 5) / 2 + 1)))
 
 # This comes from an exported variable
 # echo "MIC_LEVEL=$MIC_LEVEL" >>/tmp/mic.sh.log

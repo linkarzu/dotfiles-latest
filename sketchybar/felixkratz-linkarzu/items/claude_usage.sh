@@ -10,10 +10,10 @@
 # Any click fetches the usage again.
 CLAUDE_USAGE_CLICK_SCRIPT="$PLUGIN_DIR/usage_click.sh claude_usage.frame; sketchybar --trigger claude_usage_update"
 
-# Wider than the keyboard frame's padding: that one sits next to a graph, whose
-# right padding doesn't count, this one next to the keyboard's overlays, so it
-# takes the same 5pt gap between the frames.
-claude_usage_frame_padding_right=9
+# Wider than the keyboard frame's padding: that one sits next to a graph, this one
+# next to the keyboard's overlays, which end keyboard_frame_padding_right short of
+# the forager frame, so it takes the same ITEM_GAP between the frames.
+claude_usage_frame_padding_right=$((ITEM_GAP + 2))
 claude_usage_width=51
 claude_usage_overlay_padding=$((-claude_usage_width + claude_usage_frame_padding_right))
 claude_usage_font="$FONT:Bold:8"

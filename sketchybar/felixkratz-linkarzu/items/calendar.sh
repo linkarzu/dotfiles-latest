@@ -1,10 +1,13 @@
 #!/bin/bash
 
 # Keep the date and time in a shared column so the time stays centered below it.
+# Just wider than "Sat 261212", so the space around the centered date is ITEM_GAP.
+calendar_width=65
+
 calendar_date=(
   label.font="$FONT:Black:11.0"
   label="Mon 000000"
-  label.width=75
+  label.width=$calendar_width
   label.align=center
   label.y_offset=5
   label.padding_left=0
@@ -19,13 +22,14 @@ calendar_date=(
 calendar_time=(
   label.font="$FONT:Black:11.0"
   label="00:00"
-  label.width=75
+  label.width=$calendar_width
   label.align=center
   label.y_offset=-5
   label.padding_left=0
   label.padding_right=0
-  padding_left=10
-  width=75
+  # The space around the centered date is the gap, see calendar_width.
+  padding_left=0
+  width=$calendar_width
   icon.drawing=off
   click_script="$PLUGIN_DIR/zen.sh"
 )

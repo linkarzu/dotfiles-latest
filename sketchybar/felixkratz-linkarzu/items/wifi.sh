@@ -14,7 +14,7 @@ source "$CONFIG_DIR/icons.sh"
 
 wifi=(
   padding_right=0
-  padding_left=6
+  padding_left=2
   label.width=0
   icon="$WIFI_DISCONNECTED"
   popup.align=right

@@ -8,6 +8,8 @@
 # echo "" >/tmp/mic.sh.log
 
 source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/colors.sh"
+# Scales the sizes this script sets by the sketchybar zoom (zoom.sh)
+source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
 MIC_NAME_FILE="/tmp/${USER}_mic_name"
 
 # Attempt to get the current input device name

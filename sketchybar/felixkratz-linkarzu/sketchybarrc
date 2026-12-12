@@ -4,6 +4,9 @@
 
 source "$CONFIG_DIR/colors.sh" # Loads all defined colors
 source "$CONFIG_DIR/icons.sh"  # Loads all defined icons
+# Zoom (100 is normal size), set from the QAT with 320-sketchybarZoom.sh. When it
+# isn't 100, every sketchybar call below gets its sizes multiplied by it.
+source "$CONFIG_DIR/zoom.sh"
 
 ITEM_DIR="$CONFIG_DIR/items"     # Directory where the items are configured
 PLUGIN_DIR="$CONFIG_DIR/plugins" # Directory where all the plugin scripts are stored
@@ -57,7 +60,7 @@ launchctl unload -F /System/Library/LaunchAgents/com.apple.OSDUIHelper.plist >/d
 
 # Setting up the general bar appearance of the bar
 bar=(
-  height=45
+  height=$SKETCHYBAR_BAR_HEIGHT
   color=$BAR_COLOR
   border_width=2
   border_color=$BAR_BORDER_COLOR
@@ -66,7 +69,7 @@ bar=(
   sticky=on
   padding_right=10
   padding_left=10
-  y_offset=-5
+  y_offset=$SKETCHYBAR_BAR_Y_OFFSET
   margin=-2
   topmost=window
 )

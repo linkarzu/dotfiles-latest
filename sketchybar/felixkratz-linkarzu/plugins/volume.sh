@@ -3,6 +3,8 @@
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/plugins/volume.sh
 
 WIDTH=100
+# Scales slider.width by the sketchybar zoom (zoom.sh)
+source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
 # The newest volume_change invocation owns the collapse. Comparing percentages
 # could leave the slider open when overlapping events (e.g. an output device
 # switch under load) finished out of order.

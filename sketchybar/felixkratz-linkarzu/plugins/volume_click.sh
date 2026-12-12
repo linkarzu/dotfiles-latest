@@ -3,6 +3,8 @@
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz/plugins/volume_click.sh
 
 WIDTH=100
+# Scales slider.width by the sketchybar zoom (zoom.sh)
+source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
 
 detail_on() {
 	sketchybar --animate tanh 30 --set volume slider.width=$WIDTH

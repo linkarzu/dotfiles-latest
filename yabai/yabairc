@@ -157,6 +157,15 @@ if command -v sketchybar &>/dev/null; then
     yabai -m config left_padding 5
     yabai -m config right_padding 5
   fi
+  # The top paddings above are for sketchybar at 100%. Its zoom (zoom.sh, set
+  # from the QAT with 320-sketchybarZoom.sh) makes the bar end lower or higher,
+  # so the windows move by the same amount.
+  source "$HOME/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/zoom.sh"
+  unset -f sketchybar
+  sketchybar_extra="$(sketchybar_zoom_extra)"
+  if ((sketchybar_extra != 0)); then
+    yabai -m config top_padding "$(($(yabai -m config top_padding) + sketchybar_extra))"
+  fi
 else
   yabai -m config top_padding 02
   yabai -m config bottom_padding 00

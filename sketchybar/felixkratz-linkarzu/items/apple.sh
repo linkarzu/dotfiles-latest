@@ -44,6 +44,29 @@ apple_restart=(
   click_script="~/github/dotfiles-latest/scripts/macos/mac/misc/220-restartConfirm.sh; $POPUP_OFF"
 )
 
+# The sketchybar zoom (zoom.sh) under the logo when it isn't 100%. A zero width
+# item before the logo, its label centered on the logo's column like the
+# calendar's date and time, and the logo moves up to make room.
+if ((SKETCHYBAR_ZOOM != 100)); then
+  apple_logo+=(icon.y_offset=5)
+  apple_zoom=(
+    label="${SKETCHYBAR_ZOOM}%"
+    label.font="$FONT:Bold:8"
+    label.color=$GREEN
+    label.width=21
+    label.align=center
+    label.y_offset=-11
+    label.padding_left=0
+    label.padding_right=0
+    icon.drawing=off
+    padding_left=0
+    padding_right=0
+    width=0
+    click_script="$POPUP_CLICK_SCRIPT"
+  )
+  sketchybar --add item apple.zoom left --set apple.zoom "${apple_zoom[@]}"
+fi
+
 sketchybar --add item apple.logo left \
   --set apple.logo "${apple_logo[@]}" \
   \

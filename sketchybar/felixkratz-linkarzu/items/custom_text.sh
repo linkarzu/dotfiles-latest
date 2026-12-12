@@ -3,7 +3,13 @@
 # Filename: ~/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/items/custom_text.sh
 # ~/github/dotfiles-latest/sketchybar/felixkratz-linkarzu/items/custom_text.sh
 
+# Hidden from the bar since 2026-12-12: the streaming monitor shows the live
+# scene and how long I've been live. The item stays because its script runs
+# the YouTube members reminder, and the scene switcher and 305-bannerOn.sh
+# check its icon and label (those keep drawing=on, only the item is hidden).
+# updates=on keeps the script running while the item isn't shown.
 custom_text=(
+  drawing=off
   updates=on
   update_freq=120
   icon.drawing=on

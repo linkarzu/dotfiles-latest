@@ -83,6 +83,9 @@ yabai -m rule --add app="^${apps_mgoff_above}$" manage=off sub-layer=above
 # this way, there may be a better way but this was the easiest to solve for now
 # I only change the paddings if yabai is installed, otherwise I use default
 # paddings
+# How much lower the sketchybar zoom makes the bar end, set below. The per-space
+# top paddings of 42 further down (they clear the bar) add it too.
+sketchybar_extra=0
 if command -v sketchybar &>/dev/null; then
   # Reuse the display details collected by yabai_env.sh.
   # First condition is to match my macbook pro, the * are used as wildcards
@@ -379,13 +382,13 @@ elif [ "$display_count" -eq 2 ]; then
   # Label the spaces, if you don't this does NOT work
   yabai -m space "$first_space_index" --label "$non_stream_space"
   #after labeling them we can reference them
-  yabai -m config --space "$first_space_index" top_padding 42
+  yabai -m config --space "$first_space_index" top_padding "$((42 + sketchybar_extra))"
   yabai -m config --space "$first_space_index" right_padding 2
   # With a single space on that display, Ghostty shares the first one
   if [[ -n "$second_space_index" ]]; then
     bkp_terminal_space="desk${second_space_index}"
     yabai -m space "$second_space_index" --label "$bkp_terminal_space"
-    yabai -m config --space "$second_space_index" top_padding 42
+    yabai -m config --space "$second_space_index" top_padding "$((42 + sketchybar_extra))"
     yabai -m config --space "$second_space_index" right_padding 2
   fi
 elif [ "$display_count" -eq 3 ]; then
@@ -465,7 +468,7 @@ elif [ "$display_count" -eq 3 ]; then
     if [[ -n "$right_second_space_index" ]]; then
       non_stream_space="desk${right_second_space_index}"
       yabai -m space "$right_second_space_index" --label "$non_stream_space"
-      yabai -m config --space "$right_second_space_index" top_padding 42
+      yabai -m config --space "$right_second_space_index" top_padding "$((42 + sketchybar_extra))"
       yabai -m config --space "$right_second_space_index" right_padding 2
     fi
     bkp_terminal_space="desk2"
@@ -478,9 +481,9 @@ elif [ "$display_count" -eq 3 ]; then
     yabai -m space "$right_space_index" --label "$obs_space"
     # sketchybar shows on both screens and ends 40pt from the top (height 45,
     # y_offset -5), the menu bar auto-hides so yabai leaves no room for it
-    yabai -m config --space "$left_space_index" top_padding 42
+    yabai -m config --space "$left_space_index" top_padding "$((42 + sketchybar_extra))"
     yabai -m config --space "$left_space_index" right_padding 2
-    yabai -m config --space "$right_space_index" top_padding 42
+    yabai -m config --space "$right_space_index" top_padding "$((42 + sketchybar_extra))"
     yabai -m config --space "$right_space_index" right_padding 2
   else
     # Label the spaces, if you don't this does NOT work
@@ -490,7 +493,7 @@ elif [ "$display_count" -eq 3 ]; then
       yabai -m space "$left_second_space_index" --label "$socialstream_preview_space" --layout bsp
     fi
     # after labeling them we can reference them
-    yabai -m config --space "$left_space_index" top_padding 42
+    yabai -m config --space "$left_space_index" top_padding "$((42 + sketchybar_extra))"
     yabai -m config --space "$left_space_index" right_padding 2
     yabai -m config --space "$right_space_index" top_padding 9
     yabai -m config --space "$right_space_index" right_padding 2

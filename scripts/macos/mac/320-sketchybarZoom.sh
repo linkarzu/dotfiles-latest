@@ -53,10 +53,31 @@ echo "Sketchybar: ${current}% -> ${new}% (bar $(bar_height "$new")pt tall)"
 # starts. Here the running yabai gets only the difference, so a yabai restart
 # lands on the same padding.
 if command -v yabai >/dev/null 2>&1 && top="$(yabai -m config top_padding 2>/dev/null)"; then
-  new_top=$((top + new_extra - old_extra))
+  delta=$((new_extra - old_extra))
+  # yabairc gives some spaces their own top padding (the other displays'), and
+  # those don't follow the global one. Read them all before and after.
+  spaces=()
+  while IFS= read -r space; do spaces+=("$space"); done < <(yabai -m query --spaces | jq '.[].index')
+  before=()
+  for space in "${spaces[@]}"; do before+=("$(yabai -m config --space "$space" top_padding)"); done
+
+  new_top=$((top + delta))
   ((new_top < 0)) && new_top=0
   yabai -m config top_padding "$new_top"
   echo "yabai top padding: ${top} -> ${new_top}"
+
+  # A space whose padding didn't follow has its own. Move it too when it clears
+  # the bar (yabairc's 42 at 100%); the ones under the bar (9) stay.
+  old_bar_bottom=$((SKETCHYBAR_BAR_HEIGHT + SKETCHYBAR_BAR_Y_OFFSET + old_extra))
+  for i in "${!spaces[@]}"; do
+    space="${spaces[$i]}"
+    was="${before[$i]}"
+    now="$(yabai -m config --space "$space" top_padding)"
+    if ((now == was && was >= old_bar_bottom)); then
+      yabai -m config --space "$space" top_padding "$((was + delta))"
+      echo "yabai space ${space} top padding: ${was} -> $((was + delta))"
+    fi
+  done
 fi
 
 sleep 1.5

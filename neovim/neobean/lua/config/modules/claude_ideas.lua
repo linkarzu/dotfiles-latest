@@ -1098,7 +1098,8 @@ end
 
 -- A box that shows a Markdown text, scrolls like a normal buffer
 -- o = { title, text, on_goto, on_close, on_reply, guard, idea, asked, keys }
--- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D, N)
+-- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D, N);
+-- done_mark: D done in its own color
 -- with o.idea its heading and what I asked (o.asked) go on top, box_header
 local function show_text(o)
   -- What's left for me to do, so I spot it in a wall of text (2026-12-12):
@@ -1150,15 +1151,14 @@ local function show_text(o)
     footer = footer .. " " .. k[1] .. " " .. k[2] .. " ·"
   end
   footer = footer .. (o.on_goto and " q close · gh heading " or " q close ")
-  -- a footer wider than the box loses its start (R, C), Neovim cuts it from
-  -- the left: q and gh lose their words first, then every key its label
-  if vim.fn.strdisplaywidth(footer) > width - 2 then
-    footer = footer:gsub(" q close", " q"):gsub(" gh heading", " gh")
+  -- D done in its own color when the idea is pending (o.done_mark), like
+  -- V changes in a question box but not its green: DiagnosticInfo
+  local marks
+  if o.done_mark then
+    api.nvim_set_hl(0, "ClaudeIdeasDoneKey", { link = "DiagnosticInfo", default = true })
+    marks = { ["D done"] = "ClaudeIdeasDoneKey" }
   end
-  if vim.fn.strdisplaywidth(footer) > width - 2 then
-    footer = footer:gsub("(%S+) [^·]-%s·", "%1 ·")
-  end
-  local win = open_box(buf, width, height, o.title, footer)
+  local win = open_box(buf, width, height, o.title, footer, nil, marks)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
   if o.on_close then
@@ -1530,6 +1530,7 @@ local function show_result(idea, auto)
         end,
       } or nil,
     },
+    done_mark = last.pending,
     -- lualine stops showing it as done once I closed the box
     on_close = function()
       last.seen = true
@@ -6890,6 +6891,8 @@ function M.idea_box()
   show_text({
     title = title,
     idea = idea,
+    -- D done stands out when there's something to mark done
+    done_mark = not idea.job and (dead or idea.status == "pending" or idea.status == "stopped") and true or nil,
     asked = last and last.asked,
     text = table.concat(lines, "\n"),
     on_goto = function()

@@ -205,8 +205,10 @@ shift + alt - f19 : /bin/zsh -c "mkdir -p $HOME/.cache/obs-meeting-manager && $H
 # shift + cmd - f18 : 
 shift + cmd - f19 : /bin/zsh -c "python3 $HOME/github/dotfiles-latest/scripts/macos/mac/obs/scene-switcher/py/switch_scene.py main-keyboard --no-auth"
 shift + alt + ctrl - f1 : /bin/zsh -c "python3 $HOME/github/dotfiles-latest/scripts/macos/mac/obs/scene-switcher/py/switch_scene.py screen-capture-live --no-auth"
-# shift + alt + ctrl - f2 : 
-# shift + alt + ctrl - f3 : 
+# shift + alt + ctrl - f2 :
+# Forager/Toucan Enter-O-V: show or hide the streaming monitor on the ProArt
+# (live program picture + OBS stats, obs-meeting-manager's hammerspoon/stream_monitor.lua)
+shift + alt + ctrl - f3 : /opt/homebrew/bin/hs -c 'require("stream_monitor").toggle()'
 # Toucan Enter-O-B: the video scene (QAT -> Play video plays there)
 shift + alt + ctrl - f4 : /bin/zsh -c "python3 $HOME/github/dotfiles-latest/scripts/macos/mac/obs/scene-switcher/py/switch_scene.py video-live --no-auth"
 # shift + alt + ctrl - f5 : 

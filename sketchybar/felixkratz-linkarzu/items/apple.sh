@@ -49,10 +49,12 @@ apple_restart=(
 if ((SKETCHYBAR_ZOOM != 100)); then
   apple_logo+=(icon.y_offset=5)
   apple_zoom=(
-    label="${SKETCHYBAR_ZOOM}%"
+    # No % sign, so the number stays under the logo and off the app icon
+    label="${SKETCHYBAR_ZOOM}"
     label.font="$STACKED_FONT"
     label.color=$GREEN
-    label.width=21
+    # Centers the 3 digits under the logo, a wider column put them over the app icon
+    label.width=15
     label.align=center
     label.y_offset=-11
     label.padding_left=0

@@ -7,7 +7,13 @@ mikrotik=(
   updates=on
   update_freq=30
   label.drawing=on
+  # The main gateway, the plugin hides it when the main ISP is down. The backup is
+  # the label, a letter gap away like the letters on the graphs.
   icon.drawing=off
+  icon.font="$SINGLE_FONT"
+  icon.padding_left=$PADDINGS
+  icon.padding_right=$USAGE_LETTER_GAP
+  label.padding_left=0
   padding_left=0
   padding_right=0
   label.padding_right=2

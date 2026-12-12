@@ -63,7 +63,10 @@ fi
 
 if [ "$MAINISP_STATUS" = "UP" ]; then
   COLOR="$GREEN"
-  ISPS_STATUS="${MAINGATEWAY} ${BACKGATEWAY_DISPLAY}$BACKUPISP_ARROW"
+  # The main gateway is the icon, so the gap before the backup is the item's
+  # letter gap, not a space (a full character wide in a monospace font)
+  MAIN_DISPLAY="${MAINGATEWAY}"
+  ISPS_STATUS="${BACKGATEWAY_DISPLAY}$BACKUPISP_ARROW"
   if [ "$BACKUPISP_STATUS" != "UP" ]; then
     COLOR="$ORANGE"
   fi
@@ -74,7 +77,14 @@ else
     RECEIVE_SPEED_HUMAN=0
     COLOR="$RED"
   fi
+  MAIN_DISPLAY=""
   ISPS_STATUS="${BACKGATEWAY_DISPLAY}$BACKUPISP_ARROW"
+fi
+
+if [ -n "$MAIN_DISPLAY" ]; then
+  MAIN_DRAWING=on
+else
+  MAIN_DRAWING=off
 fi
 
 DOWNLOAD_LABEL=" ${RECEIVE_SPEED_HUMAN}"
@@ -98,7 +108,7 @@ UPLOAD_PADDING_LEFT=$((-(SPEED_COLUMN_WIDTH + SPEED_COLUMN_PADDING_RIGHT)))
 
 sketchybar -m --set mikrotik \
   label="${ISPS_STATUS}" \
-  icon= icon.color="$COLOR" \
+  icon="$MAIN_DISPLAY" icon.drawing="$MAIN_DRAWING" icon.color="$COLOR" \
   label.color="$COLOR" \
   \
   --set mikrotik.download \

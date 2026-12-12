@@ -24,8 +24,10 @@ volume_slider=(
 
 volume_icon=(
   click_script="$PLUGIN_DIR/volume_click.sh"
-  # Margin inside the speaker/battery/wifi/brew box, before the speaker.
-  padding_left=3
+  # Margin inside the speaker/battery/wifi/brew box, before the speaker. With brew's
+  # padding_right it leaves the same space on both sides (the speaker glyph has
+  # about 2pt of its own on the left, the 88 about 1pt on the right).
+  padding_left=5
   icon=$VOLUME_100
   icon.width=0
   icon.align=left

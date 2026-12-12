@@ -15,8 +15,9 @@ brew=(
   label=?
   # Set update frequency to 30 min (30*60=1800)
   update_freq=1800
-  # Margin inside the speaker/battery/wifi/brew box, after the count.
-  padding_right=4
+  # Margin inside the speaker/battery/wifi/brew box, after the count, matches
+  # volume_icon's padding_left.
+  padding_right=7
   label.padding_left=2
   popup.align=right
   popup.height=24

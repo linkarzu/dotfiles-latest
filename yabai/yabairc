@@ -365,16 +365,18 @@ elif [ "$display_count" -eq 2 ]; then
   projector_preview_space="desk${first_space_index}"
   bkp_terminal_space="$non_stream_space"
   socialstream_preview_space="desk5"
+  # sketchybar is drawn on this display too, so its spaces need the same top
+  # padding as the main one (9 let windows go under the bar on the ProArt)
   # Label the spaces, if you don't this does NOT work
   yabai -m space "$first_space_index" --label "$non_stream_space"
   #after labeling them we can reference them
-  yabai -m config --space "$first_space_index" top_padding 9
+  yabai -m config --space "$first_space_index" top_padding 42
   yabai -m config --space "$first_space_index" right_padding 2
   # With a single space on that display, Ghostty shares the first one
   if [[ -n "$second_space_index" ]]; then
     bkp_terminal_space="desk${second_space_index}"
     yabai -m space "$second_space_index" --label "$bkp_terminal_space"
-    yabai -m config --space "$second_space_index" top_padding 9
+    yabai -m config --space "$second_space_index" top_padding 42
     yabai -m config --space "$second_space_index" right_padding 2
   fi
 elif [ "$display_count" -eq 3 ]; then

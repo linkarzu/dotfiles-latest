@@ -5628,6 +5628,8 @@ function M.new_section(opts)
   if opts.link then
     table.insert(body, "  - Context: " .. opts.link)
   end
+  -- <leader>aH: what the old idea still had pending
+  vim.list_extend(body, opts.details or {})
   -- the cursor on the request's line: the last moved task, or the @cl; line
   -- itself above the context link
   local at = opts.link and 1 or #body
@@ -5669,7 +5671,9 @@ end
 -- reports) with "Continued in [[note#New idea]]". The placeholder in that
 -- link follows when Claude names the new heading (handlers.rename). Only
 -- from an idea, no Claude run: the new agent reads the old transcript
--- through the Context link (2026-12-12)
+-- through the Context link (2026-12-12). An old idea still ◷ pending is
+-- marked done ("Handed off with `<leader>aH` → Done" in its log) and its
+-- "Result: Pending:" reason goes under the new request as "  - Pending: ..."
 function M.new_linked(opts)
   opts = opts or {}
   local buf = api.nvim_get_current_buf()
@@ -5739,10 +5743,15 @@ function M.new_linked(opts)
       return
     end
   end
+  local handoff = opts.handoff and saved.handoff(buf, sec)
+  if opts.handoff and not handoff then
+    return
+  end
   M.new_section({
     keymap = true,
     link = "[[" .. stem .. "#" .. head.title .. "]]",
-    before = opts.handoff and function(target, title)
+    details = handoff and handoff.why ~= "" and { "  - Pending: " .. handoff.why } or nil,
+    before = handoff and function(target, title)
       local sec = section(buf, head.row)
       if not sec then
         return
@@ -5757,6 +5766,10 @@ function M.new_linked(opts)
         api.nvim_buf_set_lines(buf, at, at, false, vim.list_extend(new, { "" }))
       else
         insert_after_text(buf, sec.body_first, sec.body_last, new)
+      end
+      -- here, before the new idea is added: its rows (and the cursor) stay put
+      if handoff.pending then
+        saved.mark_done(handoff.idea, "Handed off with `<leader>aH`")
       end
     end or nil,
   })
@@ -6675,6 +6688,39 @@ end
 -- - N starts a new idea with this one linked as context, like <leader>aN
 --   (also while it works, and in the answer box)
 -- Returns false when the cursor isn't in an idea, K falls back to the hover
+--
+-- An idea marked done (D here, <leader>aH): "- HH:MM <how> → Done" on top
+-- of its Claude log, so ◷ pending, <leader>ap and the kitty count clear
+function saved.mark_done(idea, how)
+  local now = os.time()
+  moves.log_entries(idea, { string.format("- %s %s → Done", os.date("%H:%M", now), how) }, now)
+  -- a run in the runs file would show it pending again after a reload
+  saved.set_run(idea.session, nil)
+  idea.status, idea.pending_why, idea.finished = "done", nil, now
+  if idea.last then
+    idea.last.pending = false
+  end
+  render(idea)
+  save_note(idea.buf)
+  refresh_pending()
+  publish()
+end
+
+-- <leader>aH: the idea it hands off, nil (with a warning) while Claude works
+-- on it. pending: ◷ pending (its last run said Pending, died or I stopped
+-- it), why: what's left from its "Result: Pending:", "" when none
+function saved.handoff(buf, sec)
+  local idea = M._idea_for(buf, sec)
+  if idea.job then
+    vim.notify(idea.title .. ": Claude is working on it, <leader>as stops it", vim.log.levels.WARN, { title = "Claude" })
+    return nil
+  end
+  local dead = saved.dead_run(idea.session, saved.runs())
+  local pending = dead or idea.status == "pending" or idea.status == "stopped"
+  local why = not dead and idea.status == "pending" and idea.pending_why or ""
+  return { idea = idea, pending = pending and true or false, why = vim.trim(why) }
+end
+
 function M.idea_box()
   local buf = api.nvim_get_current_buf()
   local sec = vim.bo[buf].filetype == "markdown" and section_at_cursor(buf)
@@ -6765,18 +6811,7 @@ function M.idea_box()
       vim.notify(idea.title .. ": not pending", vim.log.levels.INFO, { title = "Claude" })
       return
     end
-    local now = os.time()
-    moves.log_entries(idea, { string.format("- %s Marked done with `K` → Done", os.date("%H:%M", now)) }, now)
-    -- a run in the runs file would show it pending again after a reload
-    saved.set_run(idea.session, nil)
-    idea.status, idea.pending_why, idea.finished = "done", nil, now
-    if idea.last then
-      idea.last.pending = false
-    end
-    render(idea)
-    save_note(idea.buf)
-    refresh_pending()
-    publish()
+    saved.mark_done(idea, "Marked done with `K`")
     local left = #pending_blocks(idea, idea_section(idea) or sec)
     vim.notify(
       idea.title

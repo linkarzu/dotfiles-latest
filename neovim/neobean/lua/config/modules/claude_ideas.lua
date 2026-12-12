@@ -1101,6 +1101,31 @@ end
 -- keys: more { lhs, label, fn } in the box and its footer (the K box's C, D, N)
 -- with o.idea its heading and what I asked (o.asked) go on top, box_header
 local function show_text(o)
+  -- What's left for me to do, so I spot it in a wall of text (2026-12-12):
+  -- Claude puts each step on its own line starting "You:" (its prompt rule),
+  -- and a "Result: Pending:" or "◷ Pending:" line says what's left too. Those
+  -- lines in ClaudeIdeasTodo (DiagnosticWarn, the yellow nothing else in the
+  -- box uses), a "You:" line with an icon before it. Rows from first on. Kept
+  -- inside show_text, the file is at Lua's limit of 200 top level locals
+  local function todo_marks(buf, ns, first)
+    for i, l in ipairs(api.nvim_buf_get_lines(buf, first, -1, false)) do
+      local row = first + i - 1
+      local you = l:match("^%s*[-*+]?%s*()%**You:%**%s")
+      if you or l:match("^%s*%**Result:%**%s*Pending") or l:match("^%s*%**◷ Pending:") then
+        pcall(api.nvim_buf_set_extmark, buf, ns, row, 0, {
+          end_row = row + 1,
+          hl_group = "ClaudeIdeasTodo",
+          priority = 250,
+        })
+      end
+      if you then
+        pcall(api.nvim_buf_set_extmark, buf, ns, row, you - 1, {
+          virt_text = { { " ", "ClaudeIdeasTodo" } },
+          virt_text_pos = "inline",
+        })
+      end
+    end
+  end
   local width = math.min(90, vim.o.columns - 8)
   local head, head_hls = {}, {}
   if o.idea then
@@ -1113,6 +1138,7 @@ local function show_text(o)
   vim.bo[buf].filetype = "markdown"
   vim.bo[buf].modifiable = false
   header_marks(buf, ns_status, head_hls)
+  todo_marks(buf, ns_status, #head)
   -- rows the text takes once wrapped
   local height = 0
   for _, l in ipairs(lines) do
@@ -2120,6 +2146,10 @@ local function system_prompt(idea)
     "- Your H3s in the section run newest first: a new report starts with its ### heading in"
       .. " mcp__ideas__append_to_note_section, which puts it above the section's first H3 (the user's own"
       .. " text stays on top). Update an existing H3 in place with mcp__ideas__edit_note_section instead.",
+    "- Every step left for the user to do (restart Neovim, reload or test something, record, send or"
+      .. ' pick something) goes in your final message on its own line starting with "You: ", one step'
+      .. " per line, so Neovim shows them in their own color. Only the user's steps, never what you did,"
+      .. " and none when nothing is left for them.",
     '- End every final message (not the note) with one line:'
       .. ' "Result: <what you did, at most 12 words>".',
     '- When the request isn\'t finished, that line is "Result: Pending: <what\'s left, at most 12 words>",'
@@ -6432,6 +6462,8 @@ function M.setup()
     ClaudeIdeasArchived = "DiagnosticHint",
     ClaudeIdeasYouHead = "Title",
     ClaudeIdeasYou = "Special",
+    -- what's left for me in an answer box, todo_marks
+    ClaudeIdeasTodo = "DiagnosticWarn",
   }) do
     api.nvim_set_hl(0, name, { link = link, default = true })
   end

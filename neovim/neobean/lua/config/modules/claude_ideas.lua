@@ -82,6 +82,8 @@ local index_title = "Claude archive"
 -- the helpers that move ideas between days, in a table: the module is at
 -- Lua's limit of 200 locals
 local moves = { title = "Claude moved" }
+-- a new idea's heading until Claude names it
+local new_title = "New idea"
 -- not ideas: the note's own H2, the archive index (see "archive" below) and
 -- the links to ideas that moved to another day (leave_link)
 local skip_titles = { ["Daily Note"] = true, [index_title] = true, [moves.title] = true }
@@ -1747,6 +1749,12 @@ function handlers.rename(idea, params)
   api.nvim_buf_set_text(idea.buf, sec.head, #line:match("^##%s+"), sec.head, #line, { title })
   idea.title = title
   render(idea)
+  -- links to the placeholder (the "### Handoff" <leader>aH leaves in the old
+  -- idea) follow the name Claude gave it
+  if vim.startswith(sec.title, new_title) then
+    local path = api.nvim_buf_get_name(idea.buf)
+    pcall(moves.relink, path, path, sec.title, title)
+  end
   return "Renamed the heading to: ## " .. title
 end
 
@@ -1896,8 +1904,6 @@ local function start_server()
 end
 
 -- ─── running Claude ────────────────────────────────────────────────────────
-
-local new_title = "New idea"
 
 -- A placeholder heading no other heading of the note has
 local function unique_new_title(buf)
@@ -4130,10 +4136,14 @@ end
 -- that get archived later). Open notes change in their buffer and are
 -- saved, the others on disk. Runs after the archive index is rebuilt, so the
 -- index keeps what rebuild_index wrote
-function moves.relink(old_path, new_path, title)
+--
+-- to_title: the heading was renamed instead, [[note#Old]] becomes
+-- [[note#New]] (a placeholder Claude named, handlers.rename)
+function moves.relink(old_path, new_path, title, to_title)
   local old = vim.fn.fnamemodify(old_path, ":t:r")
   local new = vim.fn.fnamemodify(new_path, ":t:r")
-  if old == new then
+  to_title = to_title or title
+  if old == new and title == to_title then
     return
   end
   local root = vim.fs.root(new_path, ".git") or vim.fs.dirname(new_path)
@@ -4142,7 +4152,7 @@ function moves.relink(old_path, new_path, title)
     .system({ "rg", "--files-with-matches", "--no-ignore", "--glob", "*.md", "-F", needle, root }, { text = true })
     :wait().stdout or ""
   local pattern = vim.pesc(needle) .. "([%]|])"
-  local replacement = ("[[" .. new .. "#" .. title):gsub("%%", "%%%%") .. "%1"
+  local replacement = ("[[" .. new .. "#" .. to_title):gsub("%%", "%%%%") .. "%1"
   -- the rows that changed, so an open note keeps the marks on its other
   -- lines (headings, sent prompts)
   local function rewrite(lines)
@@ -5621,7 +5631,13 @@ function M.new_section(opts)
   -- the cursor on the request's line: the last moved task, or the @cl; line
   -- itself above the context link
   local at = opts.link and 1 or #body
-  local head = append_to_note(target, vim.list_extend({ "## " .. unique_new_title(target), "" }, body))
+  local title = unique_new_title(target)
+  -- <leader>aH: the idea it hands off from links to this one, before the
+  -- new one goes at the end so its rows stay put when both share a note
+  if opts.before then
+    opts.before(target, title)
+  end
+  local head = append_to_note(target, vim.list_extend({ "## " .. title, "" }, body))
   if target ~= buf then
     save_note(buf)
     -- insert mode (from the snippet) carries over to today's note
@@ -5647,7 +5663,15 @@ end
 -- the new agent knows what I was working on. From anywhere under the H2: its
 -- text, an H3, its Claude log, or its closed fold. The run lists the linked
 -- section's file and its conversation's transcript (sent.links)
-function M.new_linked()
+--
+-- <leader>aH (opts.handoff) hands the idea off: the same new idea, and the
+-- old one gets a "### Handoff" H3 (above its newest H3, like Claude's
+-- reports) with "Continued in [[note#New idea]]". The placeholder in that
+-- link follows when Claude names the new heading (handlers.rename). Only
+-- from an idea, no Claude run: the new agent reads the old transcript
+-- through the Context link (2026-12-12)
+function M.new_linked(opts)
+  opts = opts or {}
   local buf = api.nvim_get_current_buf()
   local name = api.nvim_buf_get_name(buf)
   if vim.bo[buf].filetype ~= "markdown" or name == "" then
@@ -5673,6 +5697,10 @@ function M.new_linked()
   end
   -- in the "## Claude archive" or "## Claude moved" list, the idea the link
   -- on the cursor's line points to, not the list's own heading
+  if opts.handoff and not (section(buf, head.row) or {}).meta then
+    vim.notify("Hand off only from a Claude idea, <leader>aN links anything", vim.log.levels.WARN, { title = "Claude" })
+    return
+  end
   if head.title == index_title or head.title == moves.title then
     local target = line_at(buf, row):match("%[%[([^%]|]+#[^%]|]+)[%]|]")
     if not target then
@@ -5714,6 +5742,23 @@ function M.new_linked()
   M.new_section({
     keymap = true,
     link = "[[" .. stem .. "#" .. head.title .. "]]",
+    before = opts.handoff and function(target, title)
+      local sec = section(buf, head.row)
+      if not sec then
+        return
+      end
+      local link = "[[" .. vim.fn.fnamemodify(api.nvim_buf_get_name(target), ":t:r") .. "#" .. title .. "]]"
+      local new = { "### Handoff", "", "Continued in " .. link }
+      local at = first_subheading(buf, sec)
+      if at then
+        if at > 0 and not blank(line_at(buf, at - 1)) then
+          table.insert(new, 1, "")
+        end
+        api.nvim_buf_set_lines(buf, at, at, false, vim.list_extend(new, { "" }))
+      else
+        insert_after_text(buf, sec.body_first, sec.body_last, new)
+      end
+    end or nil,
   })
 end
 

@@ -2445,7 +2445,12 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
     vim.cmd("normal! \27")
     claude_ideas.new_section({ keymap = true, first = first - 1, last = last - 1 })
   end, { desc = "[P]New idea with the selected tasks moved in" })
-  vim.keymap.set("n", "<leader>aN", claude_ideas.new_linked, { desc = "[P]New idea linking the one I'm in as context" })
+  vim.keymap.set("n", "<leader>aN", function()
+    claude_ideas.new_linked()
+  end, { desc = "[P]New idea linking the one I'm in as context" })
+  vim.keymap.set("n", "<leader>aH", function()
+    claude_ideas.new_linked({ handoff = true })
+  end, { desc = "[P]Hand off this idea to a new one, linked both ways" })
   vim.keymap.set("n", "<leader>ar", claude_ideas.prompt_below, { desc = "[P]Reply with an @cl; line below (like o ;cl)" })
 end
 

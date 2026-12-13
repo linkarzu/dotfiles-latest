@@ -696,7 +696,7 @@ local function macro_popup_close()
   macro_popup.win = nil
 end
 
-local function macro_notify(msg, level)
+local function macro_notify(msg, level, title)
   macro_popup_close()
   local kind = level == vim.log.levels.WARN and "Warn" or "Info"
   local icon = kind == "Warn" and " " or " "
@@ -714,7 +714,7 @@ local function macro_notify(msg, level)
     height = 1,
     style = "minimal",
     border = "rounded",
-    title = { { " " .. icon .. "Macro ", "Diagnostic" .. kind } },
+    title = { { " " .. icon .. (title or "Macro") .. " ", "Diagnostic" .. kind } },
     title_pos = "center",
     focusable = false,
     noautocmd = true,
@@ -739,6 +739,39 @@ vim.api.nvim_create_autocmd("RecordingLeave", {
   callback = function()
     local reg = vim.v.event.regname
     macro_notify("Recorded macro @" .. reg .. ", replay it with @" .. reg, vim.log.levels.INFO)
+  end,
+})
+
+-- Neovim 0.13 multicursors: Q places one, and I hit it by mistake without
+-- noticing. The same popup as macros when the first cursor shows up in a
+-- buffer and when they're all gone, and lualine redraws right away so its
+-- pink CURSORS block (plugins/lualine.lua) shows without the timer's delay.
+-- The cursors are extmarks in the "nvim.multicursor" namespace (:h
+-- mcursor-api). SafeState runs each time Neovim waits for a key, so it sees
+-- every way they change (Q, zq, v_Q, Esc, a mouse click, a plugin), and it
+-- fires right after the key, CmdAtom only on the next one. Counts are kept per
+-- buffer, so moving to a buffer without cursors doesn't say they're cleared
+local multicursor_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+local multicursor_state = { counts = {}, last = nil }
+vim.api.nvim_create_autocmd("SafeState", {
+  group = augroup("multicursor_indicator"),
+  callback = function()
+    local buf = vim.api.nvim_get_current_buf()
+    local count = #vim.api.nvim_buf_get_extmarks(buf, multicursor_ns, 0, -1, {})
+    local before = multicursor_state.counts[buf] or 0
+    multicursor_state.counts[buf] = count > 0 and count or nil
+    if before == 0 and count > 0 then
+      macro_notify("Multicursor on, Esc to clear", vim.log.levels.WARN, "Multicursor")
+    elseif before > 0 and count == 0 then
+      macro_notify("Multicursors cleared", vim.log.levels.INFO, "Multicursor")
+    end
+    local key = buf .. ":" .. count .. ":" .. tostring(vim.bo[buf].follow)
+    if key ~= multicursor_state.last then
+      multicursor_state.last = key
+      if package.loaded["lualine"] then
+        require("lualine").refresh({ place = { "statusline" } })
+      end
+    end
   end,
 })
 

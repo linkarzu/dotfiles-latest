@@ -160,6 +160,26 @@ local function macro_recording()
   return reg ~= "" and ("󰑋 REC @" .. reg) or ""
 end
 
+-- Multicursors (Neovim 0.13): Q places one and I hit it by mistake without
+-- noticing. While the buffer has any, a pink ' +3 CURSORS' block shows next
+-- to the mode, with FOLLOW when q= follow mode is on. The number is the extra
+-- cursors, the extmarks in the "nvim.multicursor" namespace, not counting the
+-- main cursor. The popup and the instant redraw are in config/autocmds.lua
+local multicursor_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+
+local function multicursor_count()
+  return #vim.api.nvim_buf_get_extmarks(0, multicursor_ns, 0, -1, {})
+end
+
+local function multicursor()
+  local count = multicursor_count()
+  if count == 0 then
+    return ""
+  end
+  local text = "󰇀 +" .. count .. (count == 1 and " CURSOR" or " CURSORS")
+  return vim.bo.follow and (text .. " FOLLOW") or text
+end
+
 -- The LazyVim component is an anonymous function, it's found by the line in
 -- LazyVim's ui.lua where it's defined, which calls noice's status.mode
 local function is_noice_mode_component(component)
@@ -268,7 +288,7 @@ return {
       -- Disable lualine_z section which shows the time
       opts.sections.lualine_z = {}
 
-      -- MACRO RECORDING, red block next to the mode
+      -- MACRO RECORDING, red block next to the mode, then MULTICURSORS, pink
       -- Both get their own  arrow: with a hidden colored component after
       -- the mode, lualine drops the section's  arrow (draw_section strips
       -- it again) and NORMAL ended in a straight edge
@@ -281,6 +301,16 @@ return {
           end,
           color = function()
             return { fg = colors["linkarzu_color10"], bg = colors["linkarzu_color11"], gui = "bold" }
+          end,
+          separator = { right = "" },
+        },
+        {
+          multicursor,
+          cond = function()
+            return multicursor_count() > 0
+          end,
+          color = function()
+            return { fg = colors["linkarzu_color10"], bg = colors["linkarzu_color24"], gui = "bold" }
           end,
           separator = { right = "" },
         },

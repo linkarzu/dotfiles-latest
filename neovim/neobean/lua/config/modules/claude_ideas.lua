@@ -1129,12 +1129,39 @@ local function show_text(o)
       end
     end
   end
+  -- The "You:" steps first, the first thing I read (2026-12-13): Claude ends
+  -- with them, under the whole report. They're taken out of where they were
+  -- and go on top of the text, a blank line after them, blank lines left
+  -- doubled where they were go to one. The note and the log keep them as is
+  local function you_first(text)
+    local you, rest = {}, {}
+    for _, l in ipairs(vim.split(text, "\n", { plain = true })) do
+      if l:match("^%s*[-*+]?%s*%**You:%**%s") then
+        you[#you + 1] = l
+      elseif not (l:match("^%s*$") and #rest > 0 and rest[#rest]:match("^%s*$")) then
+        rest[#rest + 1] = l
+      end
+    end
+    if #you == 0 then
+      return vim.split(text, "\n", { plain = true })
+    end
+    while #rest > 0 and rest[1]:match("^%s*$") do
+      table.remove(rest, 1)
+    end
+    while #rest > 0 and rest[#rest]:match("^%s*$") do
+      table.remove(rest)
+    end
+    if #rest > 0 then
+      you[#you + 1] = ""
+    end
+    return vim.list_extend(you, rest)
+  end
   local width = math.min(90, vim.o.columns - 8)
   local head, head_hls = {}, {}
   if o.idea then
     head, head_hls = box_header(o.idea, o.asked, width, "")
   end
-  local lines = vim.list_extend(vim.list_slice(head), vim.split(o.text, "\n", { plain = true }))
+  local lines = vim.list_extend(vim.list_slice(head), you_first(o.text))
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)

@@ -83,6 +83,27 @@ return {
     end,
   },
   {
+    -- markdown-oxide rebuilds the whole vault every time a file in it changes on
+    -- disk (didChangeWatchedFiles), so auto-save and Claude writing to the note
+    -- showed "Constructing Vault markdown_oxide" after almost every save.
+    -- Skip that progress message, other LSP progress still shows
+    "folke/noice.nvim",
+    opts = function(_, opts)
+      opts.routes = opts.routes or {}
+      table.insert(opts.routes, 1, {
+        filter = {
+          event = "lsp",
+          kind = "progress",
+          cond = function(message)
+            local progress = message.opts.progress or {}
+            return progress.client == "markdown_oxide" and progress.title == "Constructing Vault"
+          end,
+        },
+        opts = { skip = true },
+      })
+    end,
+  },
+  {
     -- noice drops a message that is the same as the last one it showed (Neovim
     -- sends some again on redraw), so :=answer a second time showed nothing.
     -- Every : command I run forgets that last message, so its answer shows again

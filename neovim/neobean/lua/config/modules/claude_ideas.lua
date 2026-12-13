@@ -1790,10 +1790,19 @@ do
   function handlers.edit(idea, params)
     local old, new = params.old_string or "", params.new_string or ""
     assert(old ~= "", "old_string is empty, use append_to_note_section to add text")
-    for line in (old .. "\n"):gmatch("(.-)\n") do
-      assert(not is_prompt(line), "old_string includes an @claude line, edit around it")
-    end
     local sec, other = target_section(idea, params)
+    -- In my own H2s a request line can go: the agent answers it with new
+    -- text there, so the request isn't needed anymore (2026-12-13). It
+    -- deletes the whole bullet, its continuation lines too. It can't write
+    -- one, so a request line in new_string is refused. In its own section
+    -- they stay, Neovim moves them to the log when the run ends
+    for line in ((other and new or old) .. "\n"):gmatch("(.-)\n") do
+      assert(
+        not is_prompt(line),
+        other and "new_string has an @claude line, write the text without the marker"
+          or "old_string includes an @claude line, edit around it"
+      )
+    end
     local lines = lines_of(idea.buf, sec.body_first, sec.body_last + 1)
     local text = table.concat(lines, "\n")
     local s, e = text:find(old, 1, true)
@@ -1831,6 +1840,9 @@ do
     assert(#new > 0, "text is empty")
     local sec, other = target_section(idea, params)
     if other then
+      for _, line in ipairs(new) do
+        assert(not is_prompt(line), "text has an @claude line, write it without the marker")
+      end
       insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
       remember(idea, other, "", table.concat(new, "\n"))
       return "Added to the end of ## " .. other
@@ -2223,10 +2235,12 @@ local function system_prompt(idea)
     "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
       .. " Change your own section, or one of the user's own H2s (no hidden '<!-- claude ... -->' line,"
-      .. " like a guide) when a request asks for it: pass its heading as section to those two tools,"
-      .. " and say in your final message which one you changed. Never another idea's section,"
-      .. " a hidden '<!-- claude ... -->' line,"
-      .. " the '### Claude log', or any @claude line (Neovim moves them to the log when you finish)."
+      .. " like a guide) when a request asks for it: pass its heading as section to those two tools."
+      .. " There, when you answer an @claude line in place, delete its whole bullet (the line and"
+      .. " the lines under it) with edit_note_section and put your text where it was."
+      .. " Say in your final message which H2 you changed. Never change another idea's section,"
+      .. " a hidden '<!-- claude ... -->' line, the '### Claude log', or an @claude line in your own"
+      .. " section (Neovim moves those to the log when you finish)."
       .. " Never write an @claude: or @cl; line yourself, not even as an example: show the request's"
       .. " text without the marker."
       .. " Rename its heading only when the user asks, with mcp__ideas__rename_section_heading."

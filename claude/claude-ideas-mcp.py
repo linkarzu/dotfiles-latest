@@ -102,8 +102,9 @@ TOOLS = [
         "description": (
             "Replace text in your section of the note (below its heading, above its Claude log), "
             "or in the user's own H2 named in section, like the Edit tool. old_string must appear "
-            "exactly once in the section and must not include any @claude line. To add text, use "
-            "append_to_note_section."
+            "exactly once in the section. In your own section old_string must not include any @claude "
+            "line. In the user's own H2 it can: delete the request's whole bullet and put your answer "
+            "in its place, new_string can't have an @claude line. To add text, use append_to_note_section."
         ),
         "inputSchema": {
             "type": "object",

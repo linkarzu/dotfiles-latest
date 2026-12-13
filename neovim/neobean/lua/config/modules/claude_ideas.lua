@@ -1194,6 +1194,10 @@ local function show_text(o)
   end
   for _, k in ipairs(o.keys or {}) do
     vim.keymap.set("n", k[1], function()
+      -- k.check (D's done_check) false keeps the box open
+      if k.check and vim.uv.hrtime() / 1e6 >= ready_at and not k.check() then
+        return
+      end
       if close() then
         k[3]()
       end
@@ -1525,12 +1529,16 @@ local function show_result(idea, auto)
           end
         end,
       },
-      -- D: a pending answer marked done, like D in the K box
+      -- D: a pending answer marked done, like D in the K box (what's
+      -- still left listed first, D again marks it done anyway)
       last.pending and {
         "D",
         "done",
         function()
           saved.done_key(idea, "Marked done with `D`")
+        end,
+        check = function()
+          return saved.done_check(idea)
         end,
       } or nil,
     },
@@ -6851,7 +6859,11 @@ end
 -- - D marks it done: "- HH:MM Marked done with `K` → Done" goes on top of
 --   its Claude log, the way <leader>mys settles one, so ◷ pending,
 --   <leader>ap and the kitty count clear. u in the note takes it back.
---   Uppercase both, a stray c or d in the box does nothing
+--   Uppercase both, a stray c or d in the box does nothing. It checks first
+--   (saved.leftovers, 2026-12-13): a run still working, here or in another
+--   Neovim, is refused; a question waiting, @cl; lines not sent or a run
+--   that died or I stopped get listed and the box stays open, D again
+--   within 5 seconds marks it done anyway
 -- - N starts a new idea with this one linked as context, like <leader>aN
 --   (also while it works, and in the answer box)
 -- - H hands it off, like <leader>aH (not while it works). The answer box
@@ -6875,23 +6887,77 @@ function saved.mark_done(idea, how)
   publish()
 end
 
+-- What D finds in an idea before it marks it done (2026-12-13): running,
+-- "here" or "in another Neovim" when a run still works on it (its claude is
+-- alive in the runs file), and left, what else isn't finished: a question
+-- or permission still waiting, @cl; lines not sent, a run that died, failed
+-- or I stopped. Its "Result: Pending:" reason isn't in left, marking that
+-- done is what D is for
+function saved.leftovers(idea)
+  local runs = saved.runs()
+  local dead = saved.dead_run(idea.session, runs)
+  local running = idea.job and "here" or (type(runs[idea.session]) == "table" and not dead and "in another Neovim")
+  local left = {}
+  for _, req in ipairs(idea_requests(idea)) do
+    table.insert(left, req.kind == "permission" and "a permission waiting" or "a question waiting")
+  end
+  local unsent = #pending_blocks(idea, idea_section(idea) or {})
+  if unsent > 0 then
+    table.insert(left, string.format("%d `@cl;` %s not sent", unsent, unsent == 1 and "line" or "lines"))
+  end
+  if dead or idea.status == "stopped" then
+    local run = dead or { stopped = true }
+    table.insert(
+      left,
+      (run.stopped and "you stopped the run" or run.failed and "the run failed" or "the run stopped") .. " before it finished"
+    )
+  end
+  return running or nil, left, dead
+end
+
+-- D's first press in a box: true lets it go on (the box closes, done_key
+-- marks it done or says why not). With something left it lists it and the
+-- box stays open, a second D within saved.DONE_AGAIN_MS marks it done anyway;
+-- a run still working is refused every time
+saved.DONE_AGAIN_MS = 5000
+function saved.done_check(idea)
+  local running, left = saved.leftovers(idea)
+  local function say(text, level)
+    vim.notify(idea.title .. ": " .. text, level or vim.log.levels.WARN, { title = "Claude" })
+  end
+  if running then
+    say("Claude is working on it " .. running .. ", not marked done")
+    return false
+  end
+  if #left == 0 then
+    return true
+  end
+  local now = vim.uv.hrtime() / 1e6
+  local armed = saved.done_armed
+  if armed and armed.session == idea.session and now <= armed.at + saved.DONE_AGAIN_MS then
+    saved.done_armed = nil
+    return true
+  end
+  saved.done_armed = { session = idea.session, at = now }
+  say("not marked done, still left:\n- " .. table.concat(left, "\n- ") .. "\n`D` again marks it done anyway")
+  return false
+end
+
 -- D in the K box and the answer box: the idea marked done when it's
--- ◷ pending, a note when it isn't
+-- ◷ pending (done_check asked first), a note when it isn't
 function saved.done_key(idea, how)
-  local pending = saved.dead_run(idea.session, saved.runs()) or idea.status == "pending" or idea.status == "stopped"
-  if idea.job or not pending then
-    vim.notify(idea.title .. (idea.job and ": Claude is working on it" or ": not pending"), vim.log.levels.INFO, { title = "Claude" })
+  local running, _, dead = saved.leftovers(idea)
+  local pending = dead or idea.status == "pending" or idea.status == "stopped"
+  if running or not pending then
+    vim.notify(
+      idea.title .. (running and (": Claude is working on it " .. running) or ": not pending"),
+      vim.log.levels.INFO,
+      { title = "Claude" }
+    )
     return
   end
   saved.mark_done(idea, how)
-  local left = #pending_blocks(idea, idea_section(idea) or {})
-  vim.notify(
-    idea.title
-      .. ": marked done, u in the note takes it back"
-      .. (left > 0 and string.format(" (%d @cl; %s still not sent)", left, left == 1 and "line" or "lines") or ""),
-    vim.log.levels.INFO,
-    { title = "Claude" }
-  )
+  vim.notify(idea.title .. ": marked done, u in the note takes it back", vim.log.levels.INFO, { title = "Claude" })
 end
 
 -- <leader>aH: the idea it hands off, nil (with a warning) while Claude works
@@ -7020,7 +7086,17 @@ function M.idea_box()
         end
       end, "cancels")
     end,
-    keys = vim.list_extend(idea.job and {} or { { "C", "continue", continue }, { "D", "done", mark_done } }, {
+    keys = vim.list_extend(idea.job and {} or {
+      { "C", "continue", continue },
+      {
+        "D",
+        "done",
+        mark_done,
+        check = function()
+          return saved.done_check(idea)
+        end,
+      },
+    }, {
       {
         "N",
         "new linked",

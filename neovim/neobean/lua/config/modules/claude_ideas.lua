@@ -18,7 +18,9 @@
 --   and images (prompt_reach, shown in the ;cl snippet). <leader>ar (reply)
 --   adds one from normal mode below the cursor (prompt_below). A summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
--- - Claude edits the note in this buffer, only inside its own section, through
+-- - Claude edits the note in this buffer, inside its own section or one of my
+--   own H2s (no hidden line, like a livestream guide; never another idea's,
+--   see target_section), through
 --   the MCP tools in ~/github/dotfiles-latest/claude/claude-ideas-mcp.py, so I
 --   can keep typing elsewhere in the note. It never writes the note on disk.
 --   Its reports (### headings) run newest first, under my own text
@@ -1252,7 +1254,8 @@ end
 -- (delta_view): its own section against that section in the snapshot taken
 -- when the run started (other sections that changed meanwhile, another run's
 -- report or my typing there, left out; <leader>ad shows the whole note), with
--- @@ line numbers of the whole note, then each Edit,
+-- @@ line numbers of the whole note, then its edits in other sections of the
+-- note (my own H2s, target_section), then each Edit,
 -- MultiEdit and Write to other files from the run's tool calls (on_event), so
 -- a commit in between doesn't hide them. Edits made with Bash (sed, scripts)
 -- don't show. nil when nothing changed. max_write: at most that many lines
@@ -1292,7 +1295,8 @@ local function run_changes(idea, max_write)
   end
   for _, e in ipairs(idea.edits or {}) do
     local input = e.input or {}
-    local path = vim.fn.fnamemodify(input.file_path or "?", ":~")
+    -- label: an edit in another section of the note (handlers.edit)
+    local path = e.label or vim.fn.fnamemodify(input.file_path or "?", ":~")
     if e.name == "Write" then
       local content = input.content or ""
       if max_write then
@@ -1715,7 +1719,7 @@ local handlers = {}
 function handlers.read(idea, params)
   local sec = assert(idea_section(idea), "Your heading is gone from the note")
   if params.whole_note then
-    return "Whole note (read only, you can only change your own section):\n"
+    return "Whole note (you can change your own section and the user's own H2s, the ones with no hidden claude line):\n"
       .. numbered(idea.buf, 0, api.nvim_buf_line_count(idea.buf) - 1)
   end
   local head = numbered(idea.buf, sec.head, sec.head)
@@ -1723,34 +1727,6 @@ function handlers.read(idea, params)
     return head .. "\n(the section is empty)"
   end
   return head .. "\n" .. numbered(idea.buf, sec.body_first, sec.body_last)
-end
-
-function handlers.edit(idea, params)
-  local old, new = params.old_string or "", params.new_string or ""
-  assert(old ~= "", "old_string is empty, use append_to_note_section to add text")
-  for line in (old .. "\n"):gmatch("(.-)\n") do
-    assert(not is_prompt(line), "old_string includes an @claude line, edit around it")
-  end
-  local sec = assert(idea_section(idea), "Your heading is gone from the note")
-  local lines = lines_of(idea.buf, sec.body_first, sec.body_last + 1)
-  local text = table.concat(lines, "\n")
-  local s, e = text:find(old, 1, true)
-  assert(s, "old_string was not found in your section, read_note shows it as it is now")
-  assert(not text:find(old, e + 1, true), "old_string appears more than once, include more context")
-  -- 1-based byte offset in text -> 0-based row and column in the buffer
-  local function pos(offset)
-    local acc = 0
-    for i, l in ipairs(lines) do
-      if offset <= acc + #l + 1 then
-        return sec.body_first + i - 1, offset - acc - 1
-      end
-      acc = acc + #l + 1
-    end
-  end
-  local srow, scol = pos(s)
-  local erow, ecol = pos(e + 1)
-  api.nvim_buf_set_text(idea.buf, srow, scol, erow, ecol, vim.split(new, "\n", { plain = true }))
-  return "Edited the note"
 end
 
 -- The first H3 (or deeper) of the section's body, outside code blocks: the
@@ -1766,27 +1742,111 @@ local function first_subheading(buf, sec)
   end
 end
 
--- Text that starts with a heading goes above the section's first H3, so the
--- newest report is on top under my own text and @claude lines; anything else
--- goes at the end of the body
-function handlers.append(idea, params)
-  local new = split_text(params.text or "")
-  while #new > 0 and blank(new[1]) do
-    table.remove(new, 1)
-  end
-  assert(#new > 0, "text is empty")
-  local sec = assert(idea_section(idea), "Your heading is gone from the note")
-  local row = new[1]:match("^###+%s") and first_subheading(idea.buf, sec)
-  if row then
-    local insert = vim.list_extend(vim.deepcopy(new), { "" })
-    if row > 0 and not blank(line_at(idea.buf, row - 1)) then
-      table.insert(insert, 1, "")
+-- edit and append share target_section, in a do block: the file is at Lua's
+-- limit of 200 top level locals
+do
+  -- The section an edit or append goes to: its own, or the plain H2 named
+  -- in params.section. Plain means no hidden claude line, so no agent owns
+  -- it: my own text, like the guide I wrote for a livestream. On 2026-12-13
+  -- the Justin deck idea couldn't put the multicursor code block in
+  -- "## Neovim 0.13 with Justin guide" and handed it to me to paste. Other
+  -- ideas' sections stay off limits, their run may be writing there and its
+  -- next report would land in a section that changed under it. Returns the
+  -- section and its title when it's another one
+  local function target_section(idea, params)
+    local own = assert(idea_section(idea), "Your heading is gone from the note")
+    local title = vim.trim((params.section or ""):gsub("^#+%s*", ""))
+    if title == "" or title == own.title then
+      return own
     end
-    api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
-    return "Added to the note, above the section's newest heading (line " .. (row + 1) .. ")"
+    local row
+    for _, h in ipairs(headings(idea.buf)) do
+      if h.level == 2 and h.title == title then
+        assert(not row, "Two headings are called ## " .. title .. ", I can't tell which one")
+        row = h.row
+      end
+    end
+    assert(row, "There's no ## " .. title .. " in the note, read_note with whole_note=true shows the headings")
+    assert(not skip_titles[title], "## " .. title .. " is off limits")
+    assert(not vim.startswith(title, new_title), "## " .. title .. " is an idea that hasn't started yet")
+    local sec = section(idea.buf, row)
+    assert(
+      not sec.meta_row,
+      "## " .. title .. " is another idea's section, its own Claude writes there. Tell the user what to change instead"
+    )
+    return sec, title
   end
-  insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
-  return "Added to the note"
+
+  -- for V in its questions and <leader>ag (run_changes), like its file edits
+  local function remember(idea, title, old, new)
+    idea.edits = idea.edits or {}
+    table.insert(idea.edits, {
+      name = "Edit",
+      label = vim.fn.fnamemodify(idea.note, ":~") .. " (## " .. title .. ")",
+      input = { old_string = old, new_string = new },
+    })
+  end
+
+  function handlers.edit(idea, params)
+    local old, new = params.old_string or "", params.new_string or ""
+    assert(old ~= "", "old_string is empty, use append_to_note_section to add text")
+    for line in (old .. "\n"):gmatch("(.-)\n") do
+      assert(not is_prompt(line), "old_string includes an @claude line, edit around it")
+    end
+    local sec, other = target_section(idea, params)
+    local lines = lines_of(idea.buf, sec.body_first, sec.body_last + 1)
+    local text = table.concat(lines, "\n")
+    local s, e = text:find(old, 1, true)
+    assert(s, "old_string was not found in the section, read_note shows it as it is now")
+    assert(not text:find(old, e + 1, true), "old_string appears more than once, include more context")
+    -- 1-based byte offset in text -> 0-based row and column in the buffer
+    local function pos(offset)
+      local acc = 0
+      for i, l in ipairs(lines) do
+        if offset <= acc + #l + 1 then
+          return sec.body_first + i - 1, offset - acc - 1
+        end
+        acc = acc + #l + 1
+      end
+    end
+    local srow, scol = pos(s)
+    local erow, ecol = pos(e + 1)
+    api.nvim_buf_set_text(idea.buf, srow, scol, erow, ecol, vim.split(new, "\n", { plain = true }))
+    if other then
+      remember(idea, other, old, new)
+      return "Edited ## " .. other
+    end
+    return "Edited the note"
+  end
+
+  -- Text that starts with a heading goes above the section's first H3, so the
+  -- newest report is on top under my own text and @claude lines; anything else
+  -- goes at the end of the body. In another section it always goes at the end,
+  -- its H3s are my own (the guide's run in show order)
+  function handlers.append(idea, params)
+    local new = split_text(params.text or "")
+    while #new > 0 and blank(new[1]) do
+      table.remove(new, 1)
+    end
+    assert(#new > 0, "text is empty")
+    local sec, other = target_section(idea, params)
+    if other then
+      insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
+      remember(idea, other, "", table.concat(new, "\n"))
+      return "Added to the end of ## " .. other
+    end
+    local row = new[1]:match("^###+%s") and first_subheading(idea.buf, sec)
+    if row then
+      local insert = vim.list_extend(vim.deepcopy(new), { "" })
+      if row > 0 and not blank(line_at(idea.buf, row - 1)) then
+        table.insert(insert, 1, "")
+      end
+      api.nvim_buf_set_lines(idea.buf, row, row, false, insert)
+      return "Added to the note, above the section's newest heading (line " .. (row + 1) .. ")"
+    end
+    insert_after_text(idea.buf, sec.body_first, sec.body_last, new)
+    return "Added to the note"
+  end
 end
 
 -- Only the text after "## " changes, so the head extmark stays on the line
@@ -2135,7 +2195,10 @@ local function system_prompt(idea)
       .. " Do only those: other @claude lines you see are still being written and come in a later run.",
     "- The note is open in the user's editor while you work. Never use Read, Edit or Write on that file:"
       .. " use mcp__ideas__read_note, mcp__ideas__edit_note_section and mcp__ideas__append_to_note_section."
-      .. " Only change your own section: never the hidden '<!-- claude ... -->' line,"
+      .. " Change your own section, or one of the user's own H2s (no hidden '<!-- claude ... -->' line,"
+      .. " like a guide) when a request asks for it: pass its heading as section to those two tools,"
+      .. " and say in your final message which one you changed. Never another idea's section,"
+      .. " a hidden '<!-- claude ... -->' line,"
       .. " the '### Claude log', or any @claude line (Neovim moves them to the log when you finish)."
       .. " Never write an @claude: or @cl; line yourself, not even as an example: show the request's"
       .. " text without the marker."

@@ -13,7 +13,9 @@ these tools:
 - permission_prompt: the --permission-prompt-tool, Allow/Deny boxes
 - read_note / edit_note_section / append_to_note_section /
   rename_section_heading: the note is edited in the Neovim buffer, not on
-  disk, so the user can keep typing in it
+  disk, so the user can keep typing in it. Edits go to Claude's own section, or with
+  section to one of the user's own H2s (no hidden claude line); other ideas'
+  sections are refused (target_section in claude_ideas.lua)
 
 Each call is one JSON line to the Unix socket in CLAUDE_IDEAS_SOCK, answered
 by one JSON line. Questions and permissions wait until the user answers.
@@ -99,14 +101,23 @@ TOOLS = [
         "name": "edit_note_section",
         "description": (
             "Replace text in your section of the note (below its heading, above its Claude log), "
-            "like the Edit tool. old_string must appear exactly once in the section and must not "
-            "include any @claude line. To add text, use append_to_note_section."
+            "or in the user's own H2 named in section, like the Edit tool. old_string must appear "
+            "exactly once in the section and must not include any @claude line. To add text, use "
+            "append_to_note_section."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "old_string": {"type": "string"},
                 "new_string": {"type": "string"},
+                "section": {
+                    "type": "string",
+                    "description": (
+                        "Leave it out for your own section. To change one of the user's own H2s instead"
+                        " (one with no hidden '<!-- claude ... -->' line, like a guide), its heading text"
+                        " without the '## '. Another idea's section is refused"
+                    ),
+                },
             },
             "required": ["old_string", "new_string"],
         },
@@ -115,11 +126,22 @@ TOOLS = [
         "name": "append_to_note_section",
         "description": (
             "Add text to your section's body (above its Claude log). Text that starts with a ### heading "
-            "goes above the section's first H3, so reports run newest first; other text goes at the end."
+            "goes above the section's first H3, so reports run newest first; other text goes at the end. "
+            "With section (one of the user's own H2s), the text always goes at its end."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string"}},
+            "properties": {
+                "text": {"type": "string"},
+                "section": {
+                    "type": "string",
+                    "description": (
+                        "Leave it out for your own section. To change one of the user's own H2s instead"
+                        " (one with no hidden '<!-- claude ... -->' line, like a guide), its heading text"
+                        " without the '## '. Another idea's section is refused"
+                    ),
+                },
+            },
             "required": ["text"],
         },
     },
@@ -179,7 +201,7 @@ def call_tool(name, args):
     if name == "edit_note_section":
         return ask_neovim("edit", args)
     if name == "append_to_note_section":
-        return ask_neovim("append", {"text": args.get("text", "")})
+        return ask_neovim("append", {"text": args.get("text", ""), "section": args.get("section", "")})
     if name == "rename_section_heading":
         return ask_neovim("rename", {"title": args.get("title", "")})
     raise RuntimeError(f"Unknown tool: {name}")

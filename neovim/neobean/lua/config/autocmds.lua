@@ -748,7 +748,7 @@ vim.api.nvim_create_autocmd("RecordingLeave", {
 -- pink CURSORS block (plugins/lualine.lua) shows without the timer's delay.
 -- The cursors are extmarks in the "nvim.multicursor" namespace (:h
 -- mcursor-api). SafeState runs each time Neovim waits for a key, so it sees
--- every way they change (Q, zq, v_Q, Esc, a mouse click, a plugin), and it
+-- every way they change (Q, zq, v_Q, Alt-l, a mouse click, a plugin), and it
 -- fires right after the key, CmdAtom only on the next one. Counts are kept per
 -- buffer, so moving to a buffer without cursors doesn't say they're cleared
 local multicursor_ns = vim.api.nvim_create_namespace("nvim.multicursor")
@@ -761,7 +761,7 @@ vim.api.nvim_create_autocmd("SafeState", {
     local before = multicursor_state.counts[buf] or 0
     multicursor_state.counts[buf] = count > 0 and count or nil
     if before == 0 and count > 0 then
-      macro_notify("Multicursor on, Esc to clear", vim.log.levels.WARN, "Multicursor")
+      macro_notify("Multicursor on, Alt-l to clear", vim.log.levels.WARN, "Multicursor")
     elseif before > 0 and count == 0 then
       macro_notify("Multicursors cleared", vim.log.levels.INFO, "Multicursor")
     end

@@ -175,19 +175,16 @@ end, { desc = "[P]Noice History" })
 -- I also want to close split panes with escape in terminal mode
 -- vim.keymap.set("n", "<esc>", "<C-W>c", { desc = "Delete Window", remap = true })
 
--- Esc in normal mode also clears Neovim 0.13 multicursors (Q places them).
--- Their default clear key is CTRL-L, but here CTRL-L is KittyNavigateRight
--- (plugins/vim-kitty-navigator.lua), so the cursors stayed and what I typed
--- next went to all of them. The rest is LazyVim's Esc, which this replaces in
--- normal mode: clear the search highlight and stop a snippet. The lualine block
--- and the popup are in plugins/lualine.lua and config/autocmds.lua
-vim.keymap.set("n", "<esc>", function()
+-- Alt-l clears Neovim 0.13 multicursors (Q places them). Their default clear
+-- key is CTRL-L, but here CTRL-L is KittyNavigateRight
+-- (plugins/vim-kitty-navigator.lua) and I keep it, so the cursors stayed and
+-- what I typed next went to all of them. Alt instead of Ctrl, same letter.
+-- Esc stays LazyVim's. The lualine block and the popup are in
+-- plugins/lualine.lua and config/autocmds.lua
+vim.keymap.set("n", "<M-l>", function()
   local ns = vim.api.nvim_create_namespace("nvim.multicursor")
   vim.api.nvim_buf_clear_namespace(0, ns, 0, -1)
-  vim.cmd("noh")
-  LazyVim.cmp.actions.snippet_stop()
-  return "<esc>"
-end, { expr = true, desc = "[P]Escape, clear multicursors and hlsearch" })
+end, { desc = "[P]Clear multicursors" })
 
 -- HACK: How I navigate between buffers in neovim
 -- https://youtu.be/ldfxEda_mzc

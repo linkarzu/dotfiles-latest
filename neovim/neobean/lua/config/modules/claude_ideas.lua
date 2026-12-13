@@ -1768,8 +1768,8 @@ do
     end
     assert(row, "There's no ## " .. title .. " in the note, read_note with whole_note=true shows the headings")
     assert(not skip_titles[title], "## " .. title .. " is off limits")
-    assert(not vim.startswith(title, new_title), "## " .. title .. " is an idea that hasn't started yet")
     local sec = section(idea.buf, row)
+    assert(not moves.unstarted(sec), "## " .. title .. " is an idea that hasn't started yet")
     assert(
       not sec.meta_row,
       "## " .. title .. " is another idea's section, its own Claude writes there. Tell the user what to change instead"
@@ -2030,6 +2030,33 @@ local function unique_new_title(buf)
     title = new_title .. " " .. n
   end
   return title
+end
+
+-- <leader>aH names the new idea itself, the old title with the next part
+-- ("X" -> "X (part 2)", "X (part 2)" -> "X (part 3)"), one no other heading
+-- of the note has. Claude named it after its first request, so the
+-- continuation of a deck came as "Remove leftover cl tags from the guide"
+-- and I couldn't tell which idea it was (2026-12-13)
+function moves.part_title(buf, old)
+  local taken = {}
+  for _, h in ipairs(headings(buf)) do
+    taken[h.title] = true
+  end
+  local base, n = old:match("^(.-)%s*%(part (%d+)%)$")
+  base, n = base or old, tonumber(n) or 1
+  local title
+  repeat
+    n = n + 1
+    title = string.format("%s (part %d)", base, n)
+  until not taken[title]
+  return title
+end
+
+-- A heading that hasn't started its idea yet: a "New idea" placeholder, or
+-- a handed-off "(part N)" with no hidden claude line. Its first run is a new
+-- conversation, no picker
+function moves.unstarted(sec)
+  return vim.startswith(sec.title, new_title) or (not sec.meta and sec.title:match("%(part %d+%)$") ~= nil)
 end
 
 -- Copies of the images a prompt shows, in one folder Claude may read
@@ -4669,9 +4696,10 @@ function M.summon()
     -- folders picked for ideas climb in zoxide, like the kitty zoxide picker
     pcall(vim.system, { "zoxide", "add", "--", choice.path })
     -- the first picker has to close before the next one opens
-    -- a new idea (;newcl) is always a new conversation, no second picker
+    -- a new idea (;newcl, <leader>aH) is always a new conversation, no
+    -- second picker
     local pick = pick_conversation
-    if vim.startswith(sec.title, new_title) then
+    if moves.unstarted(sec) then
       pick = function(_, _, done)
         done((vim.fn.system({ "uuidgen" }):lower():gsub("%s", "")))
       end
@@ -5753,7 +5781,7 @@ function M.new_section(opts)
   -- the cursor on the request's line: the last moved task, or the @cl; line
   -- itself above the context link
   local at = opts.link and 1 or #body
-  local title = unique_new_title(target)
+  local title = opts.title and moves.part_title(target, opts.title) or unique_new_title(target)
   -- <leader>aH: the idea it hands off from links to this one, before the
   -- new one goes at the end so its rows stay put when both share a note
   if opts.before then
@@ -5788,8 +5816,9 @@ end
 --
 -- <leader>aH (opts.handoff) hands the idea off: the same new idea, and the
 -- old one gets a "### Handoff" H3 (above its newest H3, like Claude's
--- reports) with "Continued in [[note#New idea]]". The placeholder in that
--- link follows when Claude names the new heading (handlers.rename). Only
+-- reports) with "Continued in [[note#Old title (part 2)]]": the new idea
+-- keeps the old title with the next part (moves.part_title), Claude doesn't
+-- rename it, so I can tell which idea goes on (2026-12-13). Only
 -- from an idea, no Claude run: the new agent reads the old transcript
 -- through the Context link (2026-12-12). An old idea still ◷ pending is
 -- marked done ("Handed off with `<leader>aH` → Done" in its log) and its
@@ -5870,6 +5899,8 @@ function M.new_linked(opts)
   M.new_section({
     keymap = true,
     link = "[[" .. stem .. "#" .. head.title .. "]]",
+    -- a handoff keeps the old title, "(part N)" added, Claude doesn't rename it
+    title = handoff and head.title or nil,
     details = handoff and handoff.why ~= "" and { "  - Pending: " .. handoff.why } or nil,
     before = handoff and function(target, title)
       local sec = section(buf, head.row)

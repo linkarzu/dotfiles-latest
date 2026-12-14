@@ -60,7 +60,12 @@ find_server() {
   done
 }
 
-find_server
+# My personal notes Neovim first: the work (OneDrive network_build) and
+# dotfiles-private notes Neovims have a daily note open too and usually start
+# later, so "newest" alone attached the phone to the work one. The newest other
+# one only when the personal one isn't running
+find_server "$HOME/github/notes"
+[ -n "$server" ] || find_server
 if [ -z "$server" ]; then
   echo "nvim-phone: no Neovim with a daily note open on this Mac" >&2
   exit 1

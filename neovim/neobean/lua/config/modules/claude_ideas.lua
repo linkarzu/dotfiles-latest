@@ -4362,6 +4362,16 @@ function moves.relink(old_path, new_path, title, to_title)
     end
     return #changed > 0 and changed or nil
   end
+  -- a request Claude is working on keeps the text it was sent with, and
+  -- sent.reanchor finds it by that text when the run ends: a link in it
+  -- rewritten here made it look edited, so it was logged and sent again
+  -- (2026-12-13, archiving part 1 while part 2's request with its Context
+  -- link was out). Its saved text follows the link too
+  for _, idea in pairs(ideas) do
+    for _, p in ipairs(idea.inflight or {}) do
+      p.text = p.text:gsub(pattern, replacement)
+    end
+  end
   for file in found:gmatch("[^\n]+") do
     -- real paths: a buffer's name and rg's can differ by a symlink
     local path, buf = vim.uv.fs_realpath(file), nil
@@ -6870,6 +6880,8 @@ M._queue = function()
   return queue
 end
 M._finish = finish
+M._moves = moves
+M._sent = sent
 M._live_to_today = function(buf, sec, stay)
   return moves.live_to_today(buf, sec, stay)
 end

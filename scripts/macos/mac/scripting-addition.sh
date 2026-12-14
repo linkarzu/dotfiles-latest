@@ -42,6 +42,14 @@ sudo chmod 0440 /private/etc/sudoers.d/yabai
 
 echo
 echo -e "${boldPurple}>>>>>>>>>>>>>>>>>>>>>>>>>>${noColor}"
+echo "Matching the SA loader's PAC ABI to Dock (Sequoia, yabai issue 2686)"
+# --load-sa installs the osax that came with this yabai version, the injection
+# itself fails on Sequoia until the loader is patched
+sudo yabai --load-sa >/dev/null 2>&1
+sudo "$HOME/github/dotfiles-latest/yabai/patch_sa_pac_abi.sh"
+
+echo
+echo -e "${boldPurple}>>>>>>>>>>>>>>>>>>>>>>>>>>${noColor}"
 echo "Restarting the yabai service..."
 yabai --restart-service
 # Generate the required data

@@ -736,7 +736,7 @@ echo "########################################################################"
 echo
 echo -e "${boldPurple}>>>>>>>>>>>>>>>>>>>>>>>>>>${noColor}"
 echo "Installing yabai"
-brew install koekeishiya/formulae/yabai
+brew install asmvik/formulae/yabai
 
 # start the service, this will also launch it automatically after boot
 echo

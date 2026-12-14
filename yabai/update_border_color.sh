@@ -22,9 +22,10 @@ set_border() {
     # Updates the running instance and exits
     borders active_color="$active_color"
   else
-    # style=square: kitty runs with hide_window_decorations yes, so its window
-    # is square and its corners showed over the default round border
-    borders hidpi=on width=5.0 style=square inactive_color=0x00000000 active_color="$active_color" &
+    # order=above: kitty is square (hide_window_decorations yes) and 75%
+    # see-through, so a border drawn behind it showed through its background
+    # and its opaque cells covered the round corners
+    borders hidpi=on width=5.0 style=round order=above inactive_color=0x00000000 active_color="$active_color" &
     # Give it time to register before the next run looks for it
     sleep 0.3
   fi

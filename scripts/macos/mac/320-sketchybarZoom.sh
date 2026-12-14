@@ -67,13 +67,22 @@ if command -v yabai >/dev/null 2>&1 && top="$(yabai -m config top_padding 2>/dev
   echo "yabai top padding: ${top} -> ${new_top}"
 
   # A space whose padding didn't follow has its own. Move it too when it clears
-  # the bar (yabairc's 42 at 100%); the ones under the bar (9) stay.
+  # the bar (yabairc's 42 at 100%, 10 on the MacBook screen where the notch is
+  # already kept clear); the ones under the bar (9) stay.
   old_bar_bottom=$((SKETCHYBAR_BAR_HEIGHT + SKETCHYBAR_BAR_Y_OFFSET + old_extra))
+  space_sizes=()
+  while IFS= read -r size; do space_sizes+=("$size"); done < <(
+    yabai -m query --displays |
+      jq -r '[.[] | {size: "\(.frame.w | floor)x\(.frame.h | floor)", spaces}]
+        | map(. as $d | $d.spaces[] | {space: ., size: $d.size})
+        | sort_by(.space) | .[].size'
+  )
   for i in "${!spaces[@]}"; do
     space="${spaces[$i]}"
     was="${before[$i]}"
     now="$(yabai -m config --space "$space" top_padding)"
-    if ((now == was && was >= old_bar_bottom)); then
+    reserve="$(sketchybar_display_top_reserve "${space_sizes[$i]:-}")"
+    if ((now == was && was >= old_bar_bottom - reserve)); then
       yabai -m config --space "$space" top_padding "$((was + delta))"
       echo "yabai space ${space} top padding: ${was} -> $((was + delta))"
     fi

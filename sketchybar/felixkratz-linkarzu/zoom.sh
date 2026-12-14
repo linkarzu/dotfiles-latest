@@ -67,6 +67,18 @@ sketchybar_zoom_extra() {
   printf '%s\n' "$((height + offset - SKETCHYBAR_BAR_HEIGHT - SKETCHYBAR_BAR_Y_OFFSET))"
 }
 
+# sketchybar_display_top_reserve <WxH of the yabai display frame>
+# Points yabai already keeps clear at the top of that display's spaces, so the
+# bar ends that much less below them. The MacBook 14 inch screen at its default
+# 1512x982 keeps its notch (32pt) out even with the menu bar hidden; the other
+# displays keep nothing, the menu bar auto-hides.
+sketchybar_display_top_reserve() {
+  case "$1" in
+  1512x982) printf '32\n' ;;
+  *) printf '0\n' ;;
+  esac
+}
+
 SKETCHYBAR_ZOOM="$(sketchybar_zoom_percent)"
 
 if ((SKETCHYBAR_ZOOM != 100)); then

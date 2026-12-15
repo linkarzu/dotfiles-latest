@@ -1232,6 +1232,15 @@ local function show_text(o)
   end
 end
 
+-- Things kept on disk (run diffs, runs, saved questions), declared here so
+-- remove_request can use it (one table: the file is at Lua's 200 locals limit)
+local saved = {
+  dir = vim.fn.stdpath("state") .. "/claude-ideas-diffs",
+  keep_days = 90,
+  max_write = 300,
+  name_format = "%Y-%m-%d_%H-%M-%S",
+}
+
 -- ─── requests from Claude ──────────────────────────────────────────────────
 
 local function remove_request(req)
@@ -1240,6 +1249,9 @@ local function remove_request(req)
       table.remove(requests, i)
       break
     end
+  end
+  if req.kind == "ask" then
+    saved.set_question(req.idea.session, nil)
   end
   render(req.idea)
   publish()
@@ -1353,13 +1365,7 @@ end
 -- after a restart too: one file per run, named by when it started, in a
 -- folder per session (it stays when the heading is renamed or archived).
 -- Files older than saved.keep_days go at startup (saved.prune_run_diffs)
--- (one table: the file is at Lua's 200 locals limit)
-local saved = {
-  dir = vim.fn.stdpath("state") .. "/claude-ideas-diffs",
-  keep_days = 90,
-  max_write = 300,
-  name_format = "%Y-%m-%d_%H-%M-%S",
-}
+-- (in saved, declared above remove_request)
 
 function saved.save_run_diff(idea)
   local snap = idea.snapshot
@@ -1373,6 +1379,44 @@ function saved.save_run_diff(idea)
   local dir = saved.dir .. "/" .. idea.session
   vim.fn.mkdir(dir, "p")
   vim.fn.writefile(out, string.format("%s/%s.diff", dir, os.date(saved.name_format, snap.at)))
+end
+
+-- A question waiting for my answer, written here when it arrives and taken
+-- out when I answer it or the idea's next run starts, so it outlives Neovim
+-- (quit, crash, kitty window closed): after a reload restore_status brings
+-- it back as a timed-out question, <leader>aq asks it and the answer starts
+-- the next run (2026-12-15, before this it was in memory only and after a
+-- restart <leader>aq showed the last answer, the question was lost)
+saved.questions_file = vim.fn.stdpath("state") .. "/claude-ideas-questions.json"
+
+-- session -> { questions, asked, at }, read fresh: another Neovim writes it too
+function saved.questions()
+  local ok, data = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(saved.questions_file), "\n"))
+  end)
+  return ok and type(data) == "table" and data or {}
+end
+
+function saved.set_question(session, q)
+  if not session then
+    return
+  end
+  local all = saved.questions()
+  if all[session] == nil and q == nil then
+    return
+  end
+  all[session] = q
+  -- one whose section is gone would stay forever
+  for s, old in pairs(all) do
+    if type(old) ~= "table" or (tonumber(old.at) or 0) < os.time() - saved.keep_days * 86400 then
+      all[s] = nil
+    end
+  end
+  if next(all) == nil then
+    pcall(vim.uv.fs_unlink, saved.questions_file)
+  else
+    pcall(vim.fn.writefile, { vim.json.encode(all) }, saved.questions_file)
+  end
 end
 
 function saved.prune_run_diffs()
@@ -1970,6 +2014,9 @@ local function on_request(client, line)
   if req.method == "ask" or req.method == "permission" then
     local entry = { idea = idea, kind = req.method, params = req.params or {}, respond = respond }
     table.insert(requests, entry)
+    if req.method == "ask" then
+      saved.set_question(idea.session, { questions = entry.params.questions or {}, asked = idea.asked, at = os.time() })
+    end
     render(idea)
     publish()
     enqueue({ req = entry })
@@ -3014,6 +3061,7 @@ dispatch = function(idea, quiet)
       remove_request(req)
     end
   end
+  saved.set_question(idea.session, nil)
   local exe = vim.fn.exepath("claude")
   if exe == "" then
     vim.notify("claude is not in PATH", vim.log.levels.ERROR, { title = "Claude" })
@@ -3766,6 +3814,7 @@ local function restore_status(buf)
     return
   end
   local runs = saved.runs()
+  local questions = saved.questions()
   if saved.heal(buf) then
     conceal_meta(buf)
     refresh_pending()
@@ -3810,6 +3859,28 @@ local function restore_status(buf)
         idea.pending_why = pending_why(best.summary)
         idea.finished = os.time({ year = t.year, month = t.month, day = t.day, hour = best.hh, min = best.mm })
         render(idea)
+      end
+    end
+    -- a question saved before Neovim quit (saved.questions_file) waits again:
+    -- ● question waiting on the heading, <leader>aq asks it, its run is gone
+    -- so the answer starts the next one. Not while its run still goes here or
+    -- in another Neovim, that one has it
+    local session = sec and sec.meta and sec.meta.session
+    local q = session and questions[session]
+    local live = (known and known.job) or (type(runs[session]) == "table" and not saved.dead_run(session, runs))
+    if type(q) == "table" and not live then
+      local idea = idea_for(buf, sec)
+      if #idea_requests(idea) == 0 then
+        idea.asked = idea.asked or q.asked
+        table.insert(requests, {
+          idea = idea,
+          kind = "ask",
+          params = { questions = q.questions or {} },
+          respond = function() end,
+          expired = true,
+        })
+        render(idea)
+        publish()
       end
     end
   end

@@ -1438,8 +1438,9 @@ function saved.prune_run_diffs()
   end
 end
 
--- auto = it opened by itself, its first box ignores keys for half a second
-local function open_request(req, auto)
+-- auto = it opened by itself, its first box ignores keys for half a second.
+-- on_cancel: called when I close a question box without answering (dispatch)
+local function open_request(req, auto, on_cancel)
   local idea = req.idea
   box_idea = idea
   local on_goto = function()
@@ -1521,6 +1522,9 @@ local function open_request(req, auto)
       guard = auto and i == 1,
     }, function(answer)
       if not answer then
+        if on_cancel then
+          on_cancel()
+        end
         return -- stays waiting, <leader>aq asks again from the first question
       end
       answers[q.question] = answer.custom or answer.label or table.concat(answer.labels, ", ")
@@ -3054,8 +3058,22 @@ dispatch = function(idea, quiet)
     vim.notify("No @claude lines under " .. idea.title, vim.log.levels.WARN, { title = "Claude" })
     return
   end
-  -- a question left from an ended run: the new run asks again if it still
-  -- needs the answer
+  -- a question left from an ended run (it timed out, or Neovim quit while
+  -- it waited and restore_status brought it back) opens first, so I answer
+  -- it instead of the new run asking it again: the answer goes out as an
+  -- @cl; line (open_request → reply_to) together with my new lines. Closed
+  -- without an answer, my lines go out alone and the new run asks again if
+  -- it still needs it (2026-12-15: I wrote "continue" after a restart and
+  -- got the same question a second time)
+  for _, req in ipairs(idea_requests(idea)) do
+    if req.expired and req.kind == "ask" then
+      open_request(req, false, function()
+        remove_request(req)
+        dispatch(idea)
+      end)
+      return
+    end
+  end
   for _, req in ipairs(idea_requests(idea)) do
     if req.expired then
       remove_request(req)

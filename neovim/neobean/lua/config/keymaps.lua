@@ -3768,13 +3768,13 @@ end, { desc = "[P]Unfold all headings level 2 or above" })
 -- HACK: Fold markdown headings in Neovim with a keymap
 -- https://youtu.be/EYczZLNEnIY
 --
--- gK jumps to the markdown heading above (any level) and then folds it
+-- gk jumps to the markdown heading above (any level) and then folds it
 -- zi by default toggles folding, but I don't need it lamw25wmal
 vim.keymap.set("n", "zi", function()
   -- Difference between normal and normal!
   -- - `normal` executes the command and respects any mappings that might be defined.
   -- - `normal!` executes the command in a "raw" mode, ignoring any mappings.
-  vim.cmd("normal gK")
+  vim.cmd("normal gk")
   -- This is to fold the line under the cursor
   vim.cmd("normal! za")
   vim.cmd("normal! zz") -- center the cursor line on screen
@@ -4098,14 +4098,14 @@ end
 
 -- Make sure to follow proper markdown convention, and you have a single H1
 -- heading at the very top of the file
--- gk and gj only stop at H2 headings, gK and gJ stop at every heading H2 or
--- deeper (gJ replaces the built-in join without spaces)
+-- gk and gj stop at every heading H2 or deeper, gK and gJ only stop at H2
+-- headings (gJ replaces the built-in join without spaces)
 -- hardtime.nvim causes issues with gk and gj, you have to unrestrict them in
 -- the plugin config
-vim.keymap.set({ "n", "v" }, "gk", heading_jump("previous", true), { desc = "[P]Go to previous H2 heading" })
-vim.keymap.set({ "n", "v" }, "gj", heading_jump("next", true), { desc = "[P]Go to next H2 heading" })
-vim.keymap.set({ "n", "v" }, "gK", heading_jump("previous", false), { desc = "[P]Go to previous heading" })
-vim.keymap.set({ "n", "v" }, "gJ", heading_jump("next", false), { desc = "[P]Go to next heading" })
+vim.keymap.set({ "n", "v" }, "gk", heading_jump("previous", false), { desc = "[P]Go to previous heading" })
+vim.keymap.set({ "n", "v" }, "gj", heading_jump("next", false), { desc = "[P]Go to next heading" })
+vim.keymap.set({ "n", "v" }, "gK", heading_jump("previous", true), { desc = "[P]Go to previous H2 heading" })
+vim.keymap.set({ "n", "v" }, "gJ", heading_jump("next", true), { desc = "[P]Go to next H2 heading" })
 
 -- Function to delete the current file with confirmation
 local function delete_current_file()

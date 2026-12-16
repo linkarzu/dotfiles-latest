@@ -606,6 +606,10 @@ checktime_timer:start(
 -- which made the daily-work note warn on autosave and ask to load the file
 require("config.modules.cloud_restamp").setup({ "~/Library/CloudStorage" })
 
+-- Errors and warnings I see also go to ~/.local/state/neobean/logs/notify-errors.log
+-- so they survive a restart (7 days, 1 MB max). See config/modules/notify_log.lua
+require("config.modules.notify_log").setup()
+
 -- After a save in ~/github/notes, run the voice-inbox LaunchAgent right away,
 -- so the phone task page shows the change within seconds instead of on the
 -- next minute. Debounced because auto-save writes often. Only with a UI, the

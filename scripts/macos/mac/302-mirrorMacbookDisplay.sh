@@ -35,7 +35,10 @@ if [[ "${1:-}" == "--status" ]]; then
   exit 0
 fi
 
-state="$("$MIRROR_HELPER" status)" || fail "Could not read display mirror state"
+state="$("$MIRROR_HELPER" status 2>&1)" || fail "$state"
+# virtual: the MacBook mirrors a BetterDisplay virtual screen, the external
+# display joins it there and the built-in resolution is left to BetterDisplay
+mirror_source="$("$MIRROR_HELPER" source 2>&1)" || fail "$mirror_source"
 case "$state" in
 mirrored)
   "$MIRROR_HELPER" unmirror || fail "Could not stop display mirroring"
@@ -43,14 +46,20 @@ mirrored)
   message="External display restored"
   ;;
 extended)
-  result="$("$HS_BIN" -c '
-      local ok, response = displayMirrorToggle.start()
-      print((ok and "ok:" or "error:") .. response)
-    ')" || fail "Hammerspoon could not start display mirroring"
-  result="${result##*$'\n'}"
-  [[ "$result" == "ok:mirrored" ]] || fail "${result#error:}"
-  expected_displays=1
-  message="MacBook display mirror enabled"
+  if [[ "$mirror_source" == "virtual" ]]; then
+    "$MIRROR_HELPER" mirror >/dev/null || fail "Could not mirror the external display to the virtual one"
+    expected_displays=1
+    message="External display mirrors the virtual display"
+  else
+    result="$("$HS_BIN" -c '
+        local ok, response = displayMirrorToggle.start()
+        print((ok and "ok:" or "error:") .. response)
+      ')" || fail "Hammerspoon could not start display mirroring"
+    result="${result##*$'\n'}"
+    [[ "$result" == "ok:mirrored" ]] || fail "${result#error:}"
+    expected_displays=1
+    message="MacBook display mirror enabled"
+  fi
   ;;
 *)
   fail "Unexpected display mirror state: $state"
@@ -65,7 +74,10 @@ done
 
 [[ "${display_count:-}" == "$expected_displays" ]] || fail "Timed out waiting for $expected_displays display(s)"
 
-if [[ "$state" == "mirrored" ]]; then
+if [[ "$mirror_source" == "virtual" ]]; then
+  "$DOTFILES_DIR/yabai/yabai_restart.sh"
+  notify "$message"
+elif [[ "$state" == "mirrored" ]]; then
   result="$("$HS_BIN" -c '
     local ok, response = displayMirrorToggle.restoreMode()
     print((ok and "ok:" or "error:") .. response)

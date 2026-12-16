@@ -116,8 +116,10 @@ publish_pinned_popup() {
   fi
 
   mv "$state_tmp" "$popup_state_file"
-  if [[ -x "$hammerspoon_bin" ]]; then
-    "$hammerspoon_bin" -c 'if opencodePopup then opencodePopup.refresh() end' >/dev/null 2>&1 &
+  # Without Hammerspoon running, hs waits forever on a "launch it now?" dialog,
+  # so skip the call; -t 2 keeps a slow reply from piling up background hs runs.
+  if [[ -x "$hammerspoon_bin" ]] && pgrep -xq Hammerspoon; then
+    "$hammerspoon_bin" -t 2 -c 'if opencodePopup then opencodePopup.refresh() end' >/dev/null 2>&1 &
   fi
 }
 

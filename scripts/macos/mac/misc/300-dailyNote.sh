@@ -47,6 +47,10 @@ group by function task.tags
 EOF
 )
 
+# Only the personal daily note sets these, see below
+keep_awake=""
+note_arg=""
+
 # Specify below the directory in which you want to create your daily note
 if [ "$mode" = "work" ]; then
   work_env_file="$HOME/github/dotfiles-private/work/work-env.sh"
@@ -71,6 +75,15 @@ else
   main_note_dir="$HOME/github/notes/250-daily"
   kitty_sess_file="$HOME/github/dotfiles-latest/kitty/sessions/daily.kitty-session"
   note_template="$personal_note_template"
+  # Neovim runs under caffeinate so the Mac doesn't sleep while the personal
+  # daily note is open, I manage it from outside (phone) when I'm away.
+  # Quitting the daily note Neovim lets the Mac sleep again
+  keep_awake="caffeinate -ims "
+  # This session is kitty's startup_session, and the file keeps the date it was
+  # last written for. So the launch line asks this script for today's note when
+  # it runs instead of hardcoding the path, and after a restart kitty opens
+  # today's note, not the one from the day the file was written
+  note_arg="\"\$(DAILY_NOTE_CREATE_ONLY=1 ${HOME}/github/dotfiles-latest/scripts/macos/mac/misc/300-dailyNote.sh)\""
 fi
 
 # Get current date components
@@ -127,19 +140,25 @@ fi
 #   exit 0
 # fi
 
-# If today's date_path exists in the session file, just jump to the session
-if grep -Fq "${note_name}.md" "$kitty_sess_file"; then
-  kitten @ action goto_session "$kitty_sess_file"
-  # echo "accessed 2"
-  exit 0
-fi
-
 # Build the exact launch command line with today's file path
 # The +cd below is used to change the :pwd within Neovim. I need to change it
 # when it starts so that I can search for tasks, video ideas, etc with snacks in
 # that directory
-launch_cmd="launch --title \"${note_name}\" /bin/zsh -i -c 'export MD_HEADING_BG=transparent; NVIM_APPNAME=neobean nvim +cd\\\ \"${main_repo_dir}\" +norm\\\ gg \"${full_path}\"'"
+launch_cmd="launch --title \"${note_name}\" /bin/zsh -i -c 'export MD_HEADING_BG=transparent; NVIM_APPNAME=neobean ${keep_awake}nvim +cd\\\ \"${main_repo_dir}\" +norm\\\ gg ${note_arg:-\"${full_path}\"}'"
 # launch_cmd="launch --title \"${note_name}\" /bin/zsh -i -c 'export MD_HEADING_BG=transparent; NVIM_APPNAME=neobean nvim +norm\\\ G \"${full_path}\"'"
+
+# If the session file already has this exact launch line (today's note, same
+# command), just jump to the session. Matching the whole line, not just the
+# date, means a change to the command (like adding caffeinate) also rewrites it.
+# awk -v below turns the \\ in launch_cmd into \, so compare with the line the
+# way awk writes it, otherwise it never matches and the session reopens on
+# every run
+session_launch_line=$(awk -v launch="$launch_cmd" 'BEGIN { print launch }')
+if grep -Fqx -- "$session_launch_line" "$kitty_sess_file"; then
+  kitten @ action goto_session "$kitty_sess_file"
+  # echo "accessed 2"
+  exit 0
+fi
 
 # Safely update the lines below the marker comments in the kitty session file
 # - Replace the line after "# kitty_session_cd_line" with: cd $note_dir

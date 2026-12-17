@@ -4019,7 +4019,32 @@ end
 -- Typing only filters, matches keep the list's order (most used folders,
 -- newest conversations), like fzf --no-sort in the ctrl+cmd+f7 zoxide picker.
 -- Matches are exact substrings, fuzzy let "obs" match d-o-tfiles ~/github/dotfile-s
-local keep_order = { sort = { fields = { "idx" } }, matcher = { fuzzy = false } }
+local pick_order = {}
+pick_order.keep = { sort = { fields = { "idx" } }, matcher = { fuzzy = false } }
+
+-- The folder pickers: folders whose name has every word I typed go first,
+-- the ones that match only in their path after them, both in zoxide order.
+-- "dot" put obs-meeting-manager (~/github/dotfiles-private/...) above
+-- dotfiles-latest, it was higher in zoxide
+-- (fields of one table: the file is at Lua's 200 top-level locals)
+pick_order.folders = {
+  sort = { fields = { "name_hit:desc", "idx" } },
+  matcher = {
+    fuzzy = false,
+    on_match = function(matcher, item)
+      local name = ((item.item or item).label or ""):lower()
+      local hit = matcher.pattern:find("%S") ~= nil
+      for word in matcher.pattern:lower():gmatch("%S+") do
+        -- snacks search syntax: 'exact ^start end$, !not doesn't count
+        word = word:gsub("^['^]+", ""):gsub("%$$", "")
+        if word:sub(1, 1) ~= "!" and word ~= "" and not name:find(word, 1, true) then
+          hit = false
+        end
+      end
+      item.name_hit = hit and 1 or 0
+    end,
+  },
+}
 
 -- New conversation, or continue one of the folder's recent conversations
 local function pick_conversation(path, title, done)
@@ -4027,7 +4052,7 @@ local function pick_conversation(path, title, done)
   vim.list_extend(items, conversations(path))
   vim.ui.select(items, {
     prompt = 'Which conversation does "' .. title .. '" continue?',
-    snacks = keep_order,
+    snacks = pick_order.keep,
     format_item = function(item)
       if item.label then
         return item.label
@@ -4745,7 +4770,7 @@ local function new_idea(buf, block)
   })
   vim.ui.select(folders(api.nvim_buf_get_name(buf)), {
     prompt = "Where does the new idea work?",
-    snacks = keep_order,
+    snacks = pick_order.folders,
     format_item = function(item)
       return item.label == "This note only" and item.label
         or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))
@@ -4861,7 +4886,7 @@ function M.summon()
   local mark = api.nvim_buf_set_extmark(buf, ns_head, sec.head, 0, {})
   vim.ui.select(folders(api.nvim_buf_get_name(buf)), {
     prompt = 'Where does "' .. sec.title .. '" work?',
-    snacks = keep_order,
+    snacks = pick_order.folders,
     format_item = function(item)
       return item.label == "This note only" and item.label
         or string.format("%-28s %s", item.label, vim.fn.fnamemodify(item.path, ":~"))

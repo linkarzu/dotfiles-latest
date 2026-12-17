@@ -86,4 +86,5 @@ if [ -z "$selected_script" ]; then
 fi
 
 # Execute the selected script
-"$SCRIPTS_DIR/$selected_script"
+# Arguments after the script name go to it, e.g. 070-obsMeetingManager.sh --create-media-for ID
+"$SCRIPTS_DIR/$selected_script" "${@:2}"

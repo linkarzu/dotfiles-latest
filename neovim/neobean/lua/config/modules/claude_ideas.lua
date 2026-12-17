@@ -1558,6 +1558,13 @@ end
 
 local function show_result(idea, auto)
   box_idea = idea
+  -- this answer is on screen now: a copy still queued (its run ended during
+  -- the quiet wait and I opened it with <leader>aq) would open again on close
+  for i = #queue, 1, -1 do
+    if queue[i].idea == idea then
+      table.remove(queue, i)
+    end
+  end
   local last = idea.last
   -- the heading goes on the box's first lines, the title only says how it ended
   show_text({

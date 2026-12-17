@@ -9,6 +9,9 @@
   * [Install Neobean config](#install-neobean-config)
   * [Remove Neobean config](#remove-neobean-config)
   * [Video to set up multiple distros](#video-to-set-up-multiple-distros)
+- [My Neovim setup for working with AI agents (Claude Code)](#my-neovim-setup-for-working-with-ai-agents-claude-code)
+  * [Files to point your agent at](#files-to-point-your-agent-at)
+  * [Prompt for your agent](#prompt-for-your-agent)
 - [You're a fraud, why do you ask for money, isn't YouTube Ads enough?](#youre-a-fraud-why-do-you-ask-for-money-isnt-youtube-ads-enough)
 - [Some of my YouTube videos](#some-of-my-youtube-videos)
 - [Point my `~/.zshrc` file to the desired repo](#point-my-zshrc-file-to-the-desired-repo)
@@ -174,6 +177,55 @@ rm -rf ~/.cache/linkarzu
         />
     </a>
 </div>
+
+## My Neovim setup for working with AI agents (Claude Code)
+
+- I get asked about this a lot in livestreams and videos. I summon Claude from
+  H2 sections of my daily note (`@claude:` or `@cl;` lines), it works in the
+  background, asks me questions in floating boxes and edits the note in the
+  open buffer while I keep typing
+- **All of it was written by Claude**, for my macOS setup (kitty,
+  SketchyBar, my notes folder, my keymaps). It won't work perfectly in your
+  config, use it as a starting point and let your own agent adapt it
+
+### Files to point your agent at
+
+- Core
+  - [neovim/neobean/lua/config/modules/claude_ideas.lua](./neovim/neobean/lua/config/modules/claude_ideas.lua)
+    runs `claude -p` per idea, the comments at the top explain how everything
+    works
+  - [claude/claude-ideas-mcp.py](./claude/claude-ideas-mcp.py) MCP server
+    with the tools Claude uses to read and edit the note and ask questions
+  - [claude/claude-ideas-write-lock.py](./claude/claude-ideas-write-lock.py)
+    hook so only one idea writes in a repo at a time
+  - The `<leader>a` keymaps in
+    [neovim/neobean/lua/config/keymaps.lua](./neovim/neobean/lua/config/keymaps.lua)
+    (search for `claude_ideas`). They only load if the file
+    `~/github/dotfiles-private/neovim/claude-ideas-on` exists, remove that
+    check in your config
+- Optional extras
+  - [agent_undo.lua](./neovim/neobean/lua/config/modules/agent_undo.lua) `u`
+    undoes only my changes, not Claude's
+  - [notify_log.lua](./neovim/neobean/lua/config/modules/notify_log.lua)
+    keeps errors and warnings in a log file
+  - [claude/hooks/sketchybar-status.sh](./claude/hooks/sketchybar-status.sh),
+    [opencode.sh](./sketchybar/felixkratz-linkarzu/plugins/opencode.sh) and
+    [opencode_alert.sh](./sketchybar/felixkratz-linkarzu/plugins/opencode_alert.sh)
+    SketchyBar status, sound and phone alerts when an agent waits on me
+  - [kitty/tab_bar.py](./kitty/tab_bar.py) status dots in the kitty tabs
+- Requirements: the Claude Code CLI, Neovim 0.13 (what I use) and `python3`
+
+### Prompt for your agent
+
+```txt
+Clone https://github.com/linkarzu/dotfiles-latest and read the "My Neovim setup
+for working with AI agents" section of its README. Start with the comments at
+the top of neovim/neobean/lua/config/modules/claude_ideas.lua and
+claude/claude-ideas-mcp.py. Then port the core of it into my own Neovim config:
+change the hardcoded paths (~/github/notes, ~/github/dotfiles-latest), the
+keymaps and anything macOS, kitty or SketchyBar specific to fit my setup. Ask me
+before adding any of the optional extras.
+```
 
 ## You're a fraud, why do you ask for money, isn't YouTube Ads enough?
 

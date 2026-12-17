@@ -1,27 +1,41 @@
--- Claude's edits to a note get their own undo steps, and u stops before it
--- takes one back.
+-- Selective undo: in a note Claude writes into, u takes back only my own
+-- changes, and Claude's edits stay.
 --
 -- Claude writes into the note through the API while I'm idle, and Neovim only
 -- closes an undo step when I start my next command. So every edit of a run
--- (other runs at the same time, the @claude lines moving to the log at the end,
--- sometimes my own last change) was one undo step: a single u in the daily
--- note took all of it back, auto-save wrote that to disk and a run that was
--- still working found its text gone (2026-12-10).
+-- was one undo step with my last change: a single u took all of it back,
+-- auto-save wrote that to disk and a run that was still working found its text
+-- gone (2026-12-10). Then u stopped before Claude's steps, but a second u still
+-- undid them, and my own older changes (a deleted H2) were stuck behind them:
+-- Neovim's undo is one history per buffer in order of time, it doesn't know who
+-- made a change and 0.13 has no API for it (2026-12-16).
 --
--- wrap(buf, label, fn) runs fn (that writes to buf) as one undo step of its
--- own: setting 'undolevels' to its own value breaks the undo sequence
--- (:help undo-break), before and after. Then u in that buffer, when the next
--- step it would undo is one of those, doesn't undo: it jumps to the edit and
--- says whose it is, and u again (within 10 seconds) undoes it. My own changes
--- undo like always, a count (3u) stops at the first Claude edit
+-- wrap(buf, fn) runs fn (that writes to buf) as one undo step of its own and
+-- marks it as Claude's: setting 'undolevels' to its own value breaks the undo
+-- sequence (:help undo-break), before and after.
+--
+-- Once a buffer has Claude steps, u walks back from the current step, skips
+-- Claude's steps, and takes back my latest change that isn't taken back yet:
+-- it reads the text before and after that step from the undo history (:undo N
+-- there and back) and applies the reverse diff to the text as it is now, as a
+-- new change. <C-r> does the same with my latest undo. If my change and a
+-- Claude edit touched the same lines, it says so and changes nothing. Nothing
+-- leaves the undo history: :Undotree, g- and :undo N still reach every state.
+--
+-- The marks are saved next to the undofile (agent_undo.json in stdpath state,
+-- by file and step, with the step's time to check it's still the same step),
+-- so u keeps skipping Claude's edits after a restart.
 local M = {}
 local api = vim.api
-local ns = api.nvim_create_namespace("agent_undo")
+local uv = vim.uv
 
--- steps[buf][seq] = { label = "...", mark = extmark id, row = 0-based row }
-local steps = {}
--- the step u warned about, undone if u comes again soon
-local armed
+-- marks[buf][seq] = { kind = "claude" | "undo" | "redo", of = seq, time = step time }
+-- "undo" took back step `of`, "redo" took back the undo step `of`
+local marks = {}
+-- my steps that changed no text, skipped by u (nothing to take back)
+local empty = {}
+local state_file = vim.fn.stdpath("state") .. "/agent_undo.json"
+local KEEP_DAYS = 30
 
 local function break_undo(buf)
   api.nvim_buf_call(buf, function()
@@ -29,75 +43,314 @@ local function break_undo(buf)
   end)
 end
 
-local function undo()
+-- seq -> { parent = seq, time = time } for every step in the undo tree. An
+-- entry's alt list holds the other branches from the same parent
+local function tree_index(buf)
+  local idx = {}
+  local function walk(entries, parent)
+    local prev = parent
+    for _, e in ipairs(entries) do
+      idx[e.seq] = { parent = prev, time = e.time }
+      if e.alt then
+        walk(e.alt, prev)
+      end
+      prev = e.seq
+    end
+  end
+  walk(vim.fn.undotree(buf).entries, 0)
+  return idx
+end
+
+local function read_state()
+  local f = io.open(state_file, "r")
+  if not f then
+    return {}
+  end
+  local ok, data = pcall(vim.json.decode, f:read("*a"))
+  f:close()
+  return ok and type(data) == "table" and data or {}
+end
+
+local function write_state(data)
+  vim.fn.mkdir(vim.fn.fnamemodify(state_file, ":h"), "p")
+  local tmp = state_file .. ".tmp"
+  local f = io.open(tmp, "w")
+  if not f then
+    return
+  end
+  f:write(vim.json.encode(data))
+  f:close()
+  os.rename(tmp, state_file)
+end
+
+-- re-read before writing, another Neovim may have saved its own files
+local function save(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if name == "" then
+    return
+  end
+  local out = {}
+  for seq, m in pairs(marks[buf] or {}) do
+    out[tostring(seq)] = m
+  end
+  local data = read_state()
+  data[name] = next(out) and out or nil
+  write_state(data)
+end
+
+local function message(text, level)
+  if level then
+    vim.notify(text, level, { title = "Undo" })
+  else
+    api.nvim_echo({ { text } }, false, {})
+  end
+end
+
+-- the reverse of a step (after -> before) applied to cur. The step's hunks are
+-- moved by what changed since (after -> cur); a hunk on lines that changed
+-- since is a conflict. Returns the edits bottom-up, or nil
+local function reverse_edits(after, before, cur)
+  local function s(lines)
+    return table.concat(lines, "\n") .. "\n"
+  end
+  local hunks = vim.diff(s(after), s(before), { result_type = "indices" })
+  local moved = vim.diff(s(after), s(cur), { result_type = "indices" })
+  local edits = {}
+  for _, h in ipairs(hunks) do
+    -- count 0 means "after line x"
+    local x, cnt, y, ycnt = h[1], h[2], h[3], h[4]
+    local pos = cnt > 0 and x or x + 1
+    local off = 0
+    for _, m in ipairs(moved) do
+      local sa, ca, cb = m[1], m[2], m[4]
+      local overlap
+      if cnt > 0 and ca > 0 then
+        overlap = sa <= x + cnt - 1 and x <= sa + ca - 1
+      elseif cnt > 0 then
+        overlap = sa >= x and sa < x + cnt - 1
+      elseif ca > 0 then
+        overlap = x >= sa and x < sa + ca - 1
+      else
+        overlap = sa == x
+      end
+      if overlap then
+        return nil
+      end
+      if (ca > 0 and sa + ca - 1 < pos) or (ca == 0 and sa < pos) then
+        off = off + cb - ca
+      end
+    end
+    local start = pos - 1 + off
+    for i = 0, cnt - 1 do
+      if cur[start + 1 + i] ~= after[x + i] then
+        return nil
+      end
+    end
+    table.insert(edits, 1, { start, start + cnt, vim.list_slice(before, y, y + ycnt - 1) })
+  end
+  return edits
+end
+
+-- my latest change still in the text (want "undo"), or my latest undo still in
+-- it (want "redo"), from the current step back. Also how many Claude steps
+-- came after it
+local function find(buf, idx, want)
+  local m, gone = marks[buf] or {}, empty[buf] or {}
+  local reverted, canceled, skipped = {}, {}, 0
+  local seq = vim.fn.undotree(buf).seq_cur
+  while seq and seq > 0 do
+    local k = m[seq]
+    if k and k.kind == "claude" then
+      skipped = skipped + 1
+    elseif k and k.kind == "redo" then
+      canceled[k.of] = true
+    elseif k and k.kind == "undo" then
+      if not canceled[seq] then
+        if want == "redo" then
+          return seq, skipped
+        end
+        reverted[k.of] = true
+      end
+    elseif not reverted[seq] and not gone[seq] then
+      if want == "undo" then
+        return seq, skipped
+      end
+      return nil
+    end
+    seq = idx[seq] and idx[seq].parent
+  end
+end
+
+-- takes back step `target` as a new change, marked kind. Returns true when it
+-- did, false to stop the count
+local function take_back(buf, idx, target, kind)
+  local cur_seq = vim.fn.undotree(buf).seq_cur
+  local cur = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local view = vim.fn.winsaveview()
+  local ei = vim.o.eventignore
+  vim.o.eventignore = "all"
+  local ok, after, before = pcall(function()
+    vim.cmd("silent undo " .. target)
+    local a = api.nvim_buf_get_lines(buf, 0, -1, false)
+    vim.cmd("silent undo " .. idx[target].parent)
+    return a, api.nvim_buf_get_lines(buf, 0, -1, false)
+  end)
+  pcall(vim.cmd, "silent undo " .. cur_seq)
+  vim.o.eventignore = ei
+  vim.fn.winrestview(view)
+  if not ok then
+    message("Undo failed: " .. tostring(after), vim.log.levels.ERROR)
+    return false
+  end
+  local edits = reverse_edits(after, before, cur)
+  if not edits then
+    message(
+      "Can't take back that change: Claude edited the same lines after it.\nUse :Undotree or g- if you need the old text",
+      vim.log.levels.WARN
+    )
+    return false
+  end
+  if #edits == 0 then
+    empty[buf] = empty[buf] or {}
+    empty[buf][target] = true
+    return true
+  end
+  break_undo(buf)
+  for _, e in ipairs(edits) do
+    api.nvim_buf_set_lines(buf, e[1], e[2], false, e[3])
+  end
+  break_undo(buf)
+  local tree = vim.fn.undotree(buf)
+  marks[buf][tree.seq_cur] = { kind = kind, of = target, time = tree_index(buf)[tree.seq_cur].time }
+  save(buf)
+  local row = math.min(edits[#edits][1] + 1, api.nvim_buf_line_count(buf))
+  api.nvim_win_set_cursor(0, { row, 0 })
+  return row
+end
+
+local function selective(want)
   local buf = api.nvim_get_current_buf()
-  for _ = 1, vim.v.count1 do
-    local seq = vim.fn.undotree().seq_cur
-    local step = steps[buf] and steps[buf][seq]
-    local again = armed and armed.buf == buf and armed.seq == seq and vim.uv.now() - armed.at < 10000
-    if step and not again then
-      armed = { buf = buf, seq = seq, at = vim.uv.now() }
-      local pos = api.nvim_buf_get_extmark_by_id(buf, ns, step.mark, {})
-      local row = math.min(pos[1] or step.row, api.nvim_buf_line_count(buf) - 1)
-      vim.cmd("normal! m'")
-      api.nvim_win_set_cursor(0, { row + 1, 0 })
-      vim.notify(
-        "Next undo takes back " .. step.label .. " (line " .. (row + 1) .. ")\nPress u again to undo it",
-        vim.log.levels.WARN,
-        { title = "Undo" }
-      )
+  if not (marks[buf] and next(marks[buf])) then
+    return vim.cmd("normal! " .. vim.v.count1 .. (want == "undo" and "u" or "\18"))
+  end
+  local left = vim.v.count1
+  while left > 0 do
+    local idx = tree_index(buf)
+    local target, skipped = find(buf, idx, want)
+    if not target then
+      message(want == "undo" and "Already at your oldest change" or "Nothing of yours to redo")
       return
     end
-    armed = nil
-    vim.cmd("normal! u")
+    local row = take_back(buf, idx, target, want)
+    if not row then
+      return
+    end
+    -- a step that changed no text doesn't count, the same press goes on
+    if row ~= true then
+      left = left - 1
+      local kept = skipped > 0 and (" (kept " .. skipped .. " Claude edit" .. (skipped > 1 and "s" or "") .. " after it)")
+        or ""
+      message((want == "undo" and "Undid" or "Redid") .. " your change at line " .. row .. kept)
+    end
   end
 end
 
-local function first_change(old, new)
-  local i = 1
-  while i <= #old and i <= #new and old[i] == new[i] do
-    i = i + 1
+local function attach(buf)
+  if vim.b[buf].agent_undo then
+    return
   end
-  return math.min(i - 1, math.max(#new - 1, 0))
+  vim.b[buf].agent_undo = true
+  vim.keymap.set("n", "u", function()
+    selective("undo")
+  end, { buffer = buf, desc = "Undo my own changes, skip Claude's edits" })
+  vim.keymap.set("n", "<C-r>", function()
+    selective("redo")
+  end, { buffer = buf, desc = "Redo my own undo, skip Claude's edits" })
+  api.nvim_create_autocmd("BufWipeout", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      marks[buf], empty[buf] = nil, nil
+    end,
+  })
 end
 
--- label says whose edit it is, for the warning: "Claude's edit in “Title”".
--- A function is called after fn, so a rename shows the new title
-function M.wrap(buf, label, fn)
+-- the saved marks of buf's file that still match its undo history
+local function load(buf, data)
+  local name = api.nvim_buf_get_name(buf)
+  local saved = name ~= "" and (data or read_state())[name]
+  marks[buf], empty[buf] = nil, nil
+  if type(saved) ~= "table" then
+    return
+  end
+  local idx = tree_index(buf)
+  local m = {}
+  for k, v in pairs(saved) do
+    local seq = tonumber(k)
+    if seq and type(v) == "table" and idx[seq] and idx[seq].time == v.time then
+      m[seq] = v
+    end
+  end
+  if next(m) then
+    marks[buf] = m
+    attach(buf)
+  end
+end
+
+function M.wrap(buf, fn)
+  if buf == 0 then
+    buf = api.nvim_get_current_buf()
+  end
   if not (buf and api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(buf)) then
     return fn()
   end
   break_undo(buf)
   local before = vim.fn.undotree(buf).seq_last
-  local old = api.nvim_buf_get_lines(buf, 0, -1, false)
   local res = vim.F.pack_len(pcall(fn))
   if api.nvim_buf_is_valid(buf) then
     break_undo(buf)
     local tree = vim.fn.undotree(buf)
     if tree.seq_last > before and tree.seq_cur == tree.seq_last then
-      local row = first_change(old, api.nvim_buf_get_lines(buf, 0, -1, false))
-      if not steps[buf] then
-        steps[buf] = {}
-        vim.keymap.set("n", "u", undo, { buffer = buf, desc = "Undo, stops before Claude's edits" })
-        api.nvim_create_autocmd("BufWipeout", {
-          buffer = buf,
-          once = true,
-          callback = function()
-            steps[buf] = nil
-          end,
-        })
-      end
-      steps[buf][tree.seq_cur] = {
-        label = type(label) == "function" and label() or label,
-        row = row,
-        mark = api.nvim_buf_set_extmark(buf, ns, row, 0, {}),
-      }
+      marks[buf] = marks[buf] or {}
+      marks[buf][tree.seq_cur] = { kind = "claude", time = tree_index(buf)[tree.seq_cur].time }
+      attach(buf)
+      save(buf)
     end
   end
   if not res[1] then
     error(res[2], 0)
   end
   return select(2, vim.F.unpack_len(res))
+end
+
+-- loads the saved marks when a file is read (and for files already open), and
+-- drops files that are gone or weren't touched in KEEP_DAYS
+function M.setup()
+  local data = read_state()
+  local now, changed = os.time(), false
+  for name, steps in pairs(data) do
+    local newest = 0
+    for _, v in pairs(type(steps) == "table" and steps or {}) do
+      newest = math.max(newest, type(v) == "table" and tonumber(v.time) or 0)
+    end
+    if not uv.fs_stat(name) or now - newest > KEEP_DAYS * 86400 then
+      data[name], changed = nil, true
+    end
+  end
+  if changed then
+    write_state(data)
+  end
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) then
+      load(buf, data)
+    end
+  end
+  api.nvim_create_autocmd("BufReadPost", {
+    group = api.nvim_create_augroup("agent_undo", { clear = true }),
+    callback = function(ev)
+      load(ev.buf)
+    end,
+  })
 end
 
 return M

@@ -610,6 +610,10 @@ require("config.modules.cloud_restamp").setup({ "~/Library/CloudStorage" })
 -- so they survive a restart (7 days, 1 MB max). See config/modules/notify_log.lua
 require("config.modules.notify_log").setup()
 
+-- u in a note Claude writes into takes back only my own changes, also after a
+-- restart. See config/modules/agent_undo.lua
+require("config.modules.agent_undo").setup()
+
 -- After a save in ~/github/notes, run the voice-inbox LaunchAgent right away,
 -- so the phone task page shows the change within seconds instead of on the
 -- next minute. Debounced because auto-save writes often. Only with a UI, the

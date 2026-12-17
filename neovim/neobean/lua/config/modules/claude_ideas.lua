@@ -2032,15 +2032,13 @@ local function on_request(client, line)
   end
   local checked = req.method == "edit" or req.method == "append" or req.method == "rename"
   local old = checked and api.nvim_buf_get_lines(idea.buf, 0, -1, false)
-  -- each edit, append or rename is one undo step of its own, and u stops
-  -- before taking it back (agent_undo.lua)
+  -- each edit, append or rename is one undo step of its own, and u skips it
+  -- (agent_undo.lua)
   local good, result = pcall(function()
     if not checked then
       return handler(idea, req.params or {})
     end
     return require("config.modules.agent_undo").wrap(idea.buf, function()
-      return "Claude's edit in “" .. (idea.title or "?") .. "”"
-    end, function()
       return handler(idea, req.params or {})
     end)
   end)
@@ -2876,8 +2874,8 @@ local function finish(idea, code, stderr)
         end
       end
     end
-    -- one undo step u stops before, like Claude's edits (agent_undo.lua)
-    require("config.modules.agent_undo").wrap(idea.buf, "the log of Claude's run in “" .. (idea.title or "?") .. "”", function()
+    -- one undo step u skips, like Claude's edits (agent_undo.lua)
+    require("config.modules.agent_undo").wrap(idea.buf, function()
       log_prompts(idea, #compacted > 0 and (summary .. " (compacted " .. table.concat(compacted, ", ") .. ")") or summary)
     end)
     local text = idea.result or "Done"

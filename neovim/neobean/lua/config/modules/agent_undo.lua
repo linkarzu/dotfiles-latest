@@ -16,8 +16,8 @@
 --
 -- Once a buffer has Claude steps, u walks back from the current step, skips
 -- Claude's steps, and takes back my latest change that isn't taken back yet:
--- it reads the text before and after that step from the undo history (:undo N
--- there and back) and applies the reverse diff to the text as it is now, as a
+-- it reads the text before and after that step from a copy of the undo
+-- history (texts_at) and applies the reverse diff to the text as it is now, as a
 -- new change. <C-r> does the same with my latest undo. If my change and a
 -- Claude edit touched the same lines, it says so and changes nothing. Nothing
 -- leaves the undo history: :Undotree, g- and :undo N still reach every state.
@@ -183,25 +183,60 @@ end
 
 -- takes back step `target` as a new change, marked kind. Returns true when it
 -- did, false to stop the count
+-- the text of buf after each step in seqs, read from a copy of its undo
+-- history (:wundo, then :rundo in a scratch buffer with no filetype and no
+-- folds). Jumping with :undo N in the note itself recomputed the folds on every
+-- step, the treesitter foldexpr parsed the half-undone buffer and the markdown
+-- parser crashed Neovim (SIGSEGV in its scanner, 2026-12-16). The note doesn't
+-- move: no folds, parsers, LSP or extmarks see these jumps
+local function texts_at(buf, cur_seq, seqs)
+  local tmp = vim.fn.tempname()
+  local scratch
+  local ei = vim.o.eventignore
+  vim.o.eventignore = "all"
+  local ok, res = pcall(function()
+    api.nvim_buf_call(buf, function()
+      vim.cmd("silent wundo! " .. vim.fn.fnameescape(tmp))
+    end)
+    scratch = api.nvim_create_buf(false, true)
+    vim.bo[scratch].undofile = false
+    vim.bo[scratch].undolevels = -1
+    api.nvim_buf_set_lines(scratch, 0, -1, false, api.nvim_buf_get_lines(buf, 0, -1, false))
+    vim.bo[scratch].undolevels = vim.bo[buf].undolevels
+    local out = {}
+    api.nvim_buf_call(scratch, function()
+      vim.wo.foldmethod = "manual"
+      vim.cmd("silent rundo " .. vim.fn.fnameescape(tmp))
+      if vim.fn.undotree().seq_cur ~= cur_seq then
+        error("couldn't read the undo history", 0)
+      end
+      for i, seq in ipairs(seqs) do
+        vim.cmd("silent undo " .. seq)
+        out[i] = api.nvim_buf_get_lines(scratch, 0, -1, false)
+      end
+    end)
+    return out
+  end)
+  vim.o.eventignore = ei
+  if scratch and api.nvim_buf_is_valid(scratch) then
+    api.nvim_buf_delete(scratch, { force = true })
+  end
+  os.remove(tmp)
+  if not ok then
+    error(res, 0)
+  end
+  return res
+end
+
 local function take_back(buf, idx, target, kind)
   local cur_seq = vim.fn.undotree(buf).seq_cur
   local cur = api.nvim_buf_get_lines(buf, 0, -1, false)
-  local view = vim.fn.winsaveview()
-  local ei = vim.o.eventignore
-  vim.o.eventignore = "all"
-  local ok, after, before = pcall(function()
-    vim.cmd("silent undo " .. target)
-    local a = api.nvim_buf_get_lines(buf, 0, -1, false)
-    vim.cmd("silent undo " .. idx[target].parent)
-    return a, api.nvim_buf_get_lines(buf, 0, -1, false)
-  end)
-  pcall(vim.cmd, "silent undo " .. cur_seq)
-  vim.o.eventignore = ei
-  vim.fn.winrestview(view)
+  local ok, texts = pcall(texts_at, buf, cur_seq, { target, idx[target].parent })
   if not ok then
-    message("Undo failed: " .. tostring(after), vim.log.levels.ERROR)
+    message("Undo failed: " .. tostring(texts), vim.log.levels.ERROR)
     return false
   end
+  local after, before = texts[1], texts[2]
   local edits = reverse_edits(after, before, cur)
   if not edits then
     message(

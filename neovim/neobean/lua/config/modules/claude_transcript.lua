@@ -100,7 +100,7 @@ function M.detail(item)
     add("", "(still running)")
   end
   local max = 40
-  if #lines > max then
+  if not item.full and #lines > max then
     local more = #lines - max
     lines = vim.list_slice(lines, 1, max)
     table.insert(lines, string.format("… %d more lines", more))
@@ -182,6 +182,21 @@ local function add_record(state, rec)
   end
   local content = rec.message.content
   local changed = false
+  -- after a compaction Claude Code writes its summary as a user message: one
+  -- folded step in the run it happened in, Enter shows the summary. As a
+  -- prompt it started a new run and pushed the live steps under all of it
+  if rec.isCompactSummary then
+    state.compactions = (state.compactions or 0) + 1
+    table.insert(state.items, {
+      kind = "tool",
+      id = "compact-" .. state.compactions,
+      name = "compaction",
+      label = "context compacted, Enter shows the summary",
+      result = result_text(content),
+      full = true,
+    })
+    return true
+  end
   if rec.type == "user" then
     if type(content) == "string" then
       return add_prompt(state, content, parse_time(rec.timestamp))

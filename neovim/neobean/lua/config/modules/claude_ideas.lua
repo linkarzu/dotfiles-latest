@@ -4645,17 +4645,29 @@ function M.archive_all()
     vim.cmd("silent! write")
   end
   restore_status(buf)
-  local secs, kept = {}, 0
+  -- the ideas that stay, by why (cant_move), so the note says it: "1 not
+  -- done stay" hid that a stopped idea marked done still had its @cl; line
+  -- (2026-12-16)
+  local secs, kept, whys = {}, 0, {}
   for _, h in ipairs(headings(buf)) do
     local sec = h.level == 2 and section(buf, h.row)
     if sec and sec.meta and sec.meta.session then
-      if cant_move(buf, sec, true) then
+      local why = cant_move(buf, sec, true)
+      if why then
         kept = kept + 1
+        whys[why] = (whys[why] or 0) + 1
       else
         table.insert(secs, sec)
       end
     end
   end
+  local stay = {}
+  for _, why in ipairs({ "not done", "running", "question waiting", "@cl; lines not sent" }) do
+    if whys[why] then
+      table.insert(stay, string.format("%d %s", whys[why], why))
+    end
+  end
+  stay = table.concat(stay, ", ")
   if #secs == 0 then
     -- archives from before the index get theirs here
     if vim.fn.filereadable(archive_of(path)) == 1 then
@@ -4663,7 +4675,9 @@ function M.archive_all()
       save_note(buf)
       conceal_meta(buf)
     end
-    vim.notify("No done ideas to archive", vim.log.levels.INFO, { title = "Claude" })
+    vim.notify("No done ideas to archive" .. (kept > 0 and " (stay: " .. stay .. ")" or ""), vim.log.levels.INFO, {
+      title = "Claude",
+    })
     return
   end
   archive_sections(buf, secs)
@@ -4673,7 +4687,7 @@ function M.archive_all()
       #secs,
       #secs == 1 and "" or "s",
       vim.fn.fnamemodify(archive_of(path), ":t"),
-      kept > 0 and string.format(", %d not done stay", kept) or ""
+      kept > 0 and ", stay: " .. stay or ""
     ),
     vim.log.levels.INFO,
     { title = "Claude" }
@@ -6970,6 +6984,7 @@ M._ideas = ideas
 M._requests = requests
 M._log_prompts = log_prompts
 M._newest_result = newest_result
+M._saved = saved
 M._idea_for = idea_for
 M._conversations = conversations
 M._session_title = session_title
@@ -7011,6 +7026,20 @@ end
 -- of its Claude log, so ◷ pending, <leader>ap and the kitty count clear
 function saved.mark_done(idea, how)
   local now = os.time()
+  -- @cl; lines still in the section (a run I stopped before log_prompts
+  -- moved them, D D marks it done anyway) go to the log "→ not sent" under
+  -- the Done entry, the way a run logs them: left in place <leader>aA kept
+  -- the idea in the note for good (cant_move, 2026-12-16)
+  local sec = not idea.job and idea_section(idea)
+  local unsent = sec and pending_blocks(idea, sec) or {}
+  if #unsent > 0 then
+    idea.finished = now
+    for _, b in ipairs(unsent) do
+      local mark = sent.mark(idea.buf, b.first, b.last)
+      table.insert(idea.inflight, { mark = mark, text = b.text, follows = b.follows, indent = b.indent })
+    end
+    log_prompts(idea, "not sent")
+  end
   moves.log_entries(idea, { string.format("- %s %s → Done", os.date("%H:%M", now), how) }, now)
   -- a run in the runs file would show it pending again after a reload
   saved.set_run(idea.session, nil)

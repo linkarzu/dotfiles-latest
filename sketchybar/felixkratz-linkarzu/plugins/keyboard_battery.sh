@@ -50,21 +50,29 @@ record() {
 # Prints "<time left>|<last charged epoch>" for a history column, either empty
 # when it can't tell yet. A 0 is skipped, the left half reports the right half
 # as 0 while their link drops, and the jump back up would look like a charge
-# otherwise. The level is the highest of the last 3 readings, because the right
-# half sometimes reads up to 10 too low for one reading, and the reading after it
-# would look like a charge. A rise of 5 or more starts a charge (rise, 10 for the
-# halves: after a night's rest the right half reads up to 7 higher than the evening
-# before), and being on USB (usb_col) for 10 minutes straight counts as one too,
+# otherwise. The level is the highest of the last 36 readings, about 3 hours while
+# the Mac is awake, because the right half sometimes reads up to 10 too low, and
+# when the keyboard goes idle right after such a reading the left half keeps
+# reporting it for hours (4 from 13:07 to 15:07 on Dec 9), so the reading after it
+# would look like a charge. Counting readings instead of hours keeps the evening's
+# levels in it after the Mac sleeps all night. A
+# rise of 5 or more starts a charge (rise, 10 for the halves: after a night's rest
+# the right half reads up to 7 higher than the evening before), and being on USB (usb_col) for 10 minutes straight counts as one too,
 # so plugging a half in for a minute to flash its firmware doesn't. Last charged
 # is when the level last rose during that charge. Time left extrapolates from the
 # highest level since, once it has dropped 3 or more over at least a day, so
 # voltage noise doesn't produce wild estimates.
 estimate() {
   awk -v col="$2" -v usb_col="${3:-0}" -v rise="${4:-5}" '
+    BEGIN { head = tail = 0 }
     $col ~ /^[0-9]+$/ && $col > 0 {
-      recent[readings++ % 3] = $col + 0
-      level = 0
-      for (i in recent) if (recent[i] > level) level = recent[i]
+      # A queue of the last 36 readings, each lower than the one before it, so the
+      # first one is the highest.
+      while (tail > head && values[tail - 1] <= $col + 0) tail--
+      reading[tail] = readings; values[tail++] = $col + 0
+      while (reading[head] <= readings - 36) head++
+      readings++
+      level = values[head]
       if (!seen) { seen = 1; peak = low = level; peak_time = $1 }
       if (usb_col && $usb_col == 1) { if (!usb_since) usb_since = $1 } else usb_since = 0
       if (level >= low + rise || (usb_since && $1 - usb_since >= 600)) {
@@ -173,6 +181,11 @@ right_status="${right_time:---}"
 right_charged_label="$(charged_label "$right_charged")"
 ((usb_right)) && right_charged_label="now"
 
+# In the bar the L or R becomes the same bolt as the mouse's while that half is on USB.
+left_icon="L" right_icon="R"
+((usb_left)) && left_icon=""
+((usb_right)) && right_icon=""
+
 # A full half shows 99 so it's clear it can be unplugged, the history keeps the real level.
 (($(full "$history" 2 4))) && left=99 left_status="full"
 (($(full "$history" 3 5))) && right=99 right_status="full"
@@ -193,8 +206,8 @@ mouse_icon="󰍽"
 
 sketchybar --set '/keyboard\..*/' drawing=on \
   --set keyboard.title label="$name" \
-  --set keyboard.left label="$left" label.color="$(color "$left")" icon.color="$(color "$left")" \
-  --set keyboard.right label="$right" label.color="$(color "$right")" icon.color="$(color "$right")" \
+  --set keyboard.left icon="$left_icon" label="$left" label.color="$(color "$left")" icon.color="$(color "$left")" \
+  --set keyboard.right icon="$right_icon" label="$right" label.color="$(color "$right")" icon.color="$(color "$right")" \
   --set keyboard.mouse_icon label="$mouse_icon" label.color="$(color "$mouse")" \
   --set keyboard.mouse label="${mouse_bar:---}" label.color="$(color "$mouse")" \
   --set keyboard.popup.left label="$(level_label "$left" "$left_status")" label.color="$(color "$left")" \

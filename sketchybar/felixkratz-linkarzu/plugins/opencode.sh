@@ -9,6 +9,7 @@ if [[ -f "$CONFIG_DIR/opencode.conf" ]]; then
 fi
 
 selector="$HOME/github/dotfiles-latest/kitty/scripts/kitty-opencode-sessions.sh"
+alert_script="$CONFIG_DIR/plugins/opencode_alert.sh"
 bridge_url="http://127.0.0.1:47653"
 bridge_secret_file="$HOME/.config/opencode-telegram-bridge/plugin-secret"
 opencode_icon="󰚩"
@@ -151,6 +152,9 @@ refresh() {
   local pending_deadline=0
   local pending_tmp=""
   local schedule_focus_check=0
+  local alert_id=""
+  local -a alert_ids=()
+  local -a quiet_alert_ids=()
   local render_state=""
   local render_hash=""
   local previous_hash=""
@@ -212,6 +216,11 @@ refresh() {
         printf '%s\t%s\n' "$pending_id" "$pending_deadline" >>"$pending_tmp"
       elif [[ "$(jq -r '.focused // false' <<<"$window")" != "true" ]]; then
         new_attention=1
+        alert_ids+=("$pending_id")
+      else
+        # focused, no sound, but still push to the phone if the Mac goes idle
+        # (I left the Mac with this window in front and I'm on Blink)
+        quiet_alert_ids+=("$pending_id")
       fi
     done <"$focus_pending_file"
 
@@ -232,6 +241,7 @@ refresh() {
         schedule_focus_check=1
       else
         new_attention=1
+        alert_ids+=("$id")
       fi
     fi
   done < <(jq -r '.[] | select(.waiting > 0) | [.id, (.focused // false)] | @tsv' <<<"$windows")
@@ -239,6 +249,14 @@ refresh() {
   if ((schedule_focus_check > 0)); then
     (sleep "$focus_delay" && SENDER=opencode_focus_check "$0") >/dev/null 2>&1 &
   fi
+
+  # sound on the Mac, Telegram to the iPhone once the Mac is idle
+  for alert_id in ${alert_ids[@]+"${alert_ids[@]}"}; do
+    ("$alert_script" "$alert_id" &) >/dev/null 2>&1
+  done
+  for alert_id in ${quiet_alert_ids[@]+"${quiet_alert_ids[@]}"}; do
+    ("$alert_script" --quiet "$alert_id" &) >/dev/null 2>&1
+  done
 
   if ((new_attention > 0)); then
     if [[ "$popup_mode" != "manual" ]]; then

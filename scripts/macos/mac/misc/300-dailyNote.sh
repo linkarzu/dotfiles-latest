@@ -75,10 +75,11 @@ else
   main_note_dir="$HOME/github/notes/250-daily"
   kitty_sess_file="$HOME/github/dotfiles-latest/kitty/sessions/daily.kitty-session"
   note_template="$personal_note_template"
-  # Neovim runs under caffeinate so the Mac doesn't sleep while the personal
-  # daily note is open, I manage it from outside (phone) when I'm away.
+  # Neovim runs under 302-dailyNoteAwake.sh (caffeinate + pmset disablesleep)
+  # so the Mac doesn't sleep while the personal daily note is open, not even
+  # with the lid closed, I manage it from outside (phone) when I'm away.
   # Quitting the daily note Neovim lets the Mac sleep again
-  keep_awake="caffeinate -ims "
+  keep_awake="${HOME}/github/dotfiles-latest/scripts/macos/mac/misc/302-dailyNoteAwake.sh "
   # This session is kitty's startup_session, and the file keeps the date it was
   # last written for. So the launch line asks this script for today's note when
   # it runs instead of hardcoding the path, and after a restart kitty opens

@@ -3598,7 +3598,10 @@ local function idea_for(buf, sec)
   idea.buf = buf
   idea.note = api.nvim_buf_get_name(buf)
   idea.title = sec.title
-  idea.cwd = vim.fn.expand(sec.meta.cwd or vim.fs.dirname(idea.note))
+  -- vim.fs.normalize expands ~ on the string alone: vim.fn.expand stats the
+  -- path, and a cwd= on the NFS mount while its server is down waited 5 s
+  -- each time, on opening a note with such an idea (2026-12-18)
+  idea.cwd = vim.fs.normalize(sec.meta.cwd or vim.fs.dirname(idea.note))
   idea.model = sec.meta.model
   if idea.head_mark then
     pcall(api.nvim_buf_del_extmark, buf, ns_head, idea.head_mark)
@@ -6405,7 +6408,10 @@ local function scan_ideas(root)
           pos = { head, 0 },
           at = path and stat and last_turn(path, stat) or stat and stat.mtime.sec or 0,
           note = vim.fn.fnamemodify(file, ":t:r"),
-          folder = vim.fn.fnamemodify(vim.fn.expand(meta.cwd or file), ":t"),
+          -- the name alone, never vim.fn.expand: it stats the path, and the
+          -- two ideas with cwd= on the NFS mount made <leader>ap, <leader>ah
+          -- and the kitty count wait 5 s while its server was down (2026-12-18)
+          folder = vim.fs.basename(meta.cwd or file),
           session = meta.session,
           -- the day it started, when it moved on from that day's note
           started = meta.started ~= moves.note_date(file) and meta.started or nil,

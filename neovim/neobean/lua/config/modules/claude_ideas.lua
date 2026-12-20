@@ -318,12 +318,17 @@ local function squash(parts)
 end
 
 -- The code blocks under a request whose lines end at index i of lines. The
--- formatter always puts a blank line before a fence, so a fence after only
--- blank lines opens one. Each goes whole, up to its closing fence, with the
--- plain lines right after it up to a blank line, then the next block below
--- the same way. Returns their lines, without the blank lines between blocks,
--- and the request's new last index. An unclosed fence is left out
+-- formatter always puts a blank line before and after a fence, so a code
+-- block bridges them: a fence after only blank lines opens one, it goes whole
+-- up to its closing fence, then the next group of lines after only blank
+-- lines (a paragraph or a list, up to its next blank line) joins too, then
+-- the next block below the same way. A group with no code block after it
+-- ends the request. Returns their lines, without the blank lines between
+-- them, and the request's new last index. An unclosed fence is left out
 function sent.code_below(lines, i)
+  local function ends(line)
+    return blank(line) or divider(line) or sent.fence_line(line) or line:match("^#") or is_prompt(line) or parse_new(line)
+  end
   local code = {}
   while true do
     local open = i + 1
@@ -342,9 +347,18 @@ function sent.code_below(lines, i)
     end
     vim.list_extend(code, lines, open, close)
     i = close
+    local group = i + 1
+    while group <= #lines and blank(lines[group]) do
+      group = group + 1
+    end
+    -- a fence right there is the next block (the loop goes on), and the
+    -- blank lines join only with a group after them
+    if group <= #lines and not ends(lines[group]) then
+      i = group - 1
+    end
     while i < #lines do
       local next_line = lines[i + 1]
-      if blank(next_line) or divider(next_line) or sent.fence_line(next_line) or next_line:match("^#") or is_prompt(next_line) or parse_new(next_line) then
+      if ends(next_line) then
         break
       end
       i = i + 1
@@ -2399,7 +2413,7 @@ local function system_prompt(idea)
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
     "- The lines right after an @claude line, up to the first blank line, a --- line, the next @claude line or a heading"
       .. " (usually the rest of its bullet group: details, examples, images), and the code blocks right below them"
-      .. " (only blank lines between), go with that request: read them in"
+      .. " with the group of lines after each (only blank lines between), go with that request: read them in"
       .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
       .. " listed with a prompt were copied where you can read them: look at them with Read.",
     "- A [[note#Heading]] wikilink in a request points to another section of the user's notes, usually"
@@ -3208,7 +3222,7 @@ dispatch = function(idea, quiet)
     end
     -- its code blocks, as they are in the note (sent.code_below)
     if b.code and #b.code > 0 then
-      table.insert(listed, "   Code blocks under it (part of this request):")
+      table.insert(listed, "   Code blocks under it and the lines after them (part of this request):")
       for _, line in ipairs(b.code) do
         table.insert(listed, "   " .. line)
       end
@@ -6339,7 +6353,8 @@ local prompt_reach = {
   "line, a --- line, the next @cl; or a heading: its",
   "bullet group, sub-bullets, wrapped lines and images.",
   "Code blocks right below it (blank lines between) go",
-  "with it, then move to the log too.",
+  "with it, and the lines right after each block, then",
+  "move to the log too.",
   "",
   "Where it sits tells Claude what 'this' or 'the line",
   "above' means, so an @cl; between two bullets fixes",

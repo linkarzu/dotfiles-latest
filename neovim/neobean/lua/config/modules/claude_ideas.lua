@@ -15,7 +15,8 @@
 -- - "@claude:" lines (or the shorter "@cl;", also as a list item "- @cl; ...")
 --   are the prompts. A prompt covers the lines right after it up to the first
 --   blank line, the next prompt or a heading: its bullet group, sub-bullets
---   and images (prompt_reach, shown in the ;cl snippet). <leader>ar (reply)
+--   and images (prompt_reach, shown in the ;cl snippet), and the code blocks
+--   right below it, blank lines between (sent.code_below). <leader>ar (reply)
 --   adds one from normal mode below the cursor (prompt_below). A summon sends all pending ones in the section; lines written while Claude
 --   works go out automatically when it finishes
 -- - Claude edits the note in this buffer, inside its own section or one of my
@@ -316,6 +317,43 @@ local function squash(parts)
   return vim.trim((table.concat(parts, " "):gsub("%s+", " ")))
 end
 
+-- The code blocks under a request whose lines end at index i of lines. The
+-- formatter always puts a blank line before a fence, so a fence after only
+-- blank lines opens one. Each goes whole, up to its closing fence, with the
+-- plain lines right after it up to a blank line, then the next block below
+-- the same way. Returns their lines, without the blank lines between blocks,
+-- and the request's new last index. An unclosed fence is left out
+function sent.code_below(lines, i)
+  local code = {}
+  while true do
+    local open = i + 1
+    while open <= #lines and blank(lines[open]) do
+      open = open + 1
+    end
+    if open > #lines or not sent.fence_line(lines[open]) then
+      break
+    end
+    local close = open + 1
+    while close <= #lines and not sent.fence_line(lines[close]) do
+      close = close + 1
+    end
+    if close > #lines then
+      break
+    end
+    vim.list_extend(code, lines, open, close)
+    i = close
+    while i < #lines do
+      local next_line = lines[i + 1]
+      if blank(next_line) or divider(next_line) or sent.fence_line(next_line) or next_line:match("^#") or is_prompt(next_line) or parse_new(next_line) then
+        break
+      end
+      i = i + 1
+      table.insert(code, next_line)
+    end
+  end
+  return code, i
+end
+
 -- prompts in the body: { first, last, text }, then the follow-ups in the
 -- Claude log: an indented "- @cl; ..." under a log entry, which also carry
 -- the entry they answer (follows) and their indent, so they stay there as
@@ -327,7 +365,8 @@ local function prompt_blocks(buf, sec)
   -- the sibling bullets of a "- @cl; ..." too. Its images and links reach that
   -- far and those lines move to the log with it, so the gray "sent" mark and
   -- the request text cover them as well (a plain "@cl;" right above a list
-  -- takes the list along, a blank line between them keeps it out)
+  -- takes the list along, a blank line between them keeps it out). The code
+  -- blocks right below it are its too, verbatim in code (sent.code_below)
   local function reaches(next_line)
     return not (blank(next_line) or divider(next_line) or sent.fence_line(next_line) or next_line:match("^#"))
   end
@@ -350,7 +389,14 @@ local function prompt_blocks(buf, sec)
         i = i + 1
         table.insert(parts, next_line)
       end
-      table.insert(blocks, { first = sec.body_first + first - 1, last = sec.body_first + i - 1, text = squash(parts) })
+      local code
+      code, i = sent.code_below(lines, i)
+      table.insert(blocks, {
+        first = sec.body_first + first - 1,
+        last = sec.body_first + i - 1,
+        text = squash(parts),
+        code = code,
+      })
     end
     i = i + 1
   end
@@ -2352,7 +2398,8 @@ local function system_prompt(idea)
       .. " ask the user what they want with mcp__ideas__ask_user first, one question at a time,"
       .. " even when the instruction looks clear. Small, clear fixes (like 'split this example in two') just get done.",
     "- The lines right after an @claude line, up to the first blank line, a --- line, the next @claude line or a heading"
-      .. " (usually the rest of its bullet group: details, examples, images), go with that request: read them in"
+      .. " (usually the rest of its bullet group: details, examples, images), and the code blocks right below them"
+      .. " (only blank lines between), go with that request: read them in"
       .. " place with read_note. Where the line sits tells you what 'this' or 'the line above' means. Images"
       .. " listed with a prompt were copied where you can read them: look at them with Read.",
     "- A [[note#Heading]] wikilink in a request points to another section of the user's notes, usually"
@@ -2674,6 +2721,20 @@ local function log_prompts(idea, summary)
   local body_last = (idea_section(idea) or {}).body_last or -1
   for _, p in ipairs(body) do
     p.extra = {}
+    -- its code blocks are in its own rows, after its text (sent.code_below):
+    -- they go whole, without the blank lines between them
+    local fence, code = false, false
+    for r = p.first, p.last do
+      local line = line_at(idea.buf, r) or ""
+      local is_fence = sent.fence_line(line)
+      code = code or is_fence
+      if code and (fence or is_fence or not blank(line)) then
+        table.insert(p.extra, blank(line) and "" or "  " .. line)
+      end
+      if is_fence then
+        fence = not fence
+      end
+    end
     local row = p.last + 1
     while row <= body_last do
       local line = line_at(idea.buf, row)
@@ -3144,6 +3205,13 @@ dispatch = function(idea, quiet)
       )
     else
       table.insert(listed, string.format("%d. (line %d) %s", i, b.first + 1, b.text))
+    end
+    -- its code blocks, as they are in the note (sent.code_below)
+    if b.code and #b.code > 0 then
+      table.insert(listed, "   Code blocks under it (part of this request):")
+      for _, line in ipairs(b.code) do
+        table.insert(listed, "   " .. line)
+      end
     end
     -- the images in it and in its group: the lines right after it up to the
     -- first blank line, the next prompt or a heading (prompt_reach); a
@@ -6270,6 +6338,8 @@ local prompt_reach = {
   "Covers the lines right after it, up to the first blank",
   "line, a --- line, the next @cl; or a heading: its",
   "bullet group, sub-bullets, wrapped lines and images.",
+  "Code blocks right below it (blank lines between) go",
+  "with it, then move to the log too.",
   "",
   "Where it sits tells Claude what 'this' or 'the line",
   "above' means, so an @cl; between two bullets fixes",

@@ -25,12 +25,21 @@
 -- The marks are saved next to the undofile (agent_undo.json in stdpath state,
 -- by file and step, with the step's time to check it's still the same step),
 -- so u keeps skipping Claude's edits after a restart.
+--
+-- Other programs write the note on disk (voice-inbox, scripts logging into
+-- it) and autoread reloads it, a step of its own that had no mark: u took it
+-- for mine and deleted the voice-inbox line (2026-12-20). Neovim flags reload
+-- steps inside (UH_RELOAD) but undotree() doesn't show it (neovim#43379), so
+-- FileChangedShellPost, which comes right after the reload saved its step,
+-- marks seq_cur as "disk" and u skips it like Claude's (Justin Keyes' tip).
+-- Only in buffers that already have Claude marks, other files keep plain u.
 local M = {}
 local api = vim.api
 local uv = vim.uv
 
--- marks[buf][seq] = { kind = "claude" | "undo" | "redo", of = seq, time = step time }
--- "undo" took back step `of`, "redo" took back the undo step `of`
+-- marks[buf][seq] = { kind = "claude" | "disk" | "undo" | "redo", of = seq, time = step time }
+-- "disk" is a reload of what another program wrote, "undo" took back step
+-- `of`, "redo" took back the undo step `of`
 local marks = {}
 -- my steps that changed no text, skipped by u (nothing to take back)
 local empty = {}
@@ -152,16 +161,16 @@ local function reverse_edits(after, before, cur)
 end
 
 -- my latest change still in the text (want "undo"), or my latest undo still in
--- it (want "redo"), from the current step back. Also how many Claude steps
--- came after it
+-- it (want "redo"), from the current step back. Also how many steps by Claude
+-- and by other programs came after it ({ claude = n, disk = n })
 local function find(buf, idx, want)
   local m, gone = marks[buf] or {}, empty[buf] or {}
-  local reverted, canceled, skipped = {}, {}, 0
+  local reverted, canceled, skipped = {}, {}, { claude = 0, disk = 0 }
   local seq = vim.fn.undotree(buf).seq_cur
   while seq and seq > 0 do
     local k = m[seq]
-    if k and k.kind == "claude" then
-      skipped = skipped + 1
+    if k and (k.kind == "claude" or k.kind == "disk") then
+      skipped[k.kind] = skipped[k.kind] + 1
     elseif k and k.kind == "redo" then
       canceled[k.of] = true
     elseif k and k.kind == "undo" then
@@ -240,7 +249,7 @@ local function take_back(buf, idx, target, kind)
   local edits = reverse_edits(after, before, cur)
   if not edits then
     message(
-      "Can't take back that change: Claude edited the same lines after it.\nUse :Undotree or g- if you need the old text",
+      "Can't take back that change: Claude or another program edited the same lines after it.\nUse :Undotree or g- if you need the old text",
       vim.log.levels.WARN
     )
     return false
@@ -283,8 +292,13 @@ local function selective(want)
     -- a step that changed no text doesn't count, the same press goes on
     if row ~= true then
       left = left - 1
-      local kept = skipped > 0 and (" (kept " .. skipped .. " Claude edit" .. (skipped > 1 and "s" or "") .. " after it)")
-        or ""
+      local parts = {}
+      for _, p in ipairs({ { skipped.claude, "Claude edit" }, { skipped.disk, "change from disk" } }) do
+        if p[1] > 0 then
+          table.insert(parts, p[1] .. " " .. p[2] .. (p[1] > 1 and "s" or ""))
+        end
+      end
+      local kept = #parts > 0 and (" (kept " .. table.concat(parts, " and ") .. " after it)") or ""
       message((want == "undo" and "Undid" or "Redid") .. " your change at line " .. row .. kept)
     end
   end
@@ -380,10 +394,31 @@ function M.setup()
       load(buf, data)
     end
   end
+  local group = api.nvim_create_augroup("agent_undo", { clear = true })
   api.nvim_create_autocmd("BufReadPost", {
-    group = api.nvim_create_augroup("agent_undo", { clear = true }),
+    group = group,
     callback = function(ev)
       load(ev.buf)
+    end,
+  })
+  -- a reload (autoread, :checktime) saved the old text as a new step, then
+  -- this fires: seq_cur is that step. It doesn't fire when nothing was
+  -- reloaded (a FileChangedShell that keeps the buffer), and the step must be
+  -- the newest one without a mark, so none of my own steps gets marked
+  api.nvim_create_autocmd("FileChangedShellPost", {
+    group = group,
+    callback = function(ev)
+      local buf = ev.buf
+      if not (marks[buf] and next(marks[buf]) and api.nvim_buf_is_loaded(buf)) then
+        return
+      end
+      local tree = vim.fn.undotree(buf)
+      local step = tree_index(buf)[tree.seq_cur]
+      if tree.seq_cur == 0 or tree.seq_cur ~= tree.seq_last or marks[buf][tree.seq_cur] or not step then
+        return
+      end
+      marks[buf][tree.seq_cur] = { kind = "disk", time = step.time }
+      save(buf)
     end,
   })
 end

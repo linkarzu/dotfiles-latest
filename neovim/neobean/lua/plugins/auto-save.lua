@@ -34,6 +34,11 @@ local autosave_blocked = {
   snacks_picker_input = false,
 }
 local autosave_format_restore = {}
+-- Buffers being formatted right now. LazyVim.format waits with vim.wait, which
+-- runs events, so a WinLeave/FocusLost save can start inside a running format.
+-- That second format kills the first one's prettier and the note got cut to 64
+-- KiB (2026-12-21). Skip saving a buffer while it is being formatted.
+local autosave_formatting = {}
 
 local function restore_autoformat(buf)
   local restore = autosave_format_restore[buf]
@@ -64,9 +69,14 @@ vim.api.nvim_create_autocmd("User", {
       return
     end
 
+    if autosave_formatting[buf] then
+      return
+    end
+    autosave_formatting[buf] = true
     local ok = pcall(function()
       LazyVim.format({ buf = buf })
     end)
+    autosave_formatting[buf] = nil
     if not ok then
       return
     end
@@ -282,6 +292,12 @@ return {
           -- or autosave_blocked.snacks_input
           -- or autosave_blocked.snacks_picker_input
         then
+          return false
+        end
+
+        -- Do not save a buffer while its format is still running (see
+        -- autosave_formatting above)
+        if autosave_formatting[buf] then
           return false
         end
 

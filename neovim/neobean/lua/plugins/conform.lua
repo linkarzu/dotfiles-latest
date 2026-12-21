@@ -69,6 +69,84 @@ vim.api.nvim_create_autocmd("FileType", {
 --   end,
 -- })
 
+-- Guard against a killed formatter cutting the file (2026-12-21: a daily note of
+-- 86 KiB was cut to its first 64 KiB, lines 1201 to the end were lost).
+-- A save that starts while another save's format is still waiting (vim.wait
+-- runs events, so WinLeave/FocusLost can fire) makes conform kill the previous
+-- prettier (runner.lua, `exclusive`). libuv reports a process killed by a
+-- signal as code 0, conform only checks the code, so it applied whatever was in
+-- the pipe (65536 bytes) as the formatted buffer.
+-- 1. A formatter conform starts that dies from a signal counts as a failure.
+local system = vim.system
+---@diagnostic disable-next-line: duplicate-set-field
+vim.system = function(cmd, opts, on_exit)
+  if type(on_exit) == "function" then
+    local from_conform = false
+    for level = 2, 4 do
+      local info = debug.getinfo(level, "S")
+      if info and info.source and info.source:find("conform/runner.lua", 1, true) then
+        from_conform = true
+        break
+      end
+    end
+    if from_conform then
+      local callback = on_exit
+      on_exit = function(result)
+        if result.signal and result.signal ~= 0 and result.code == 0 then
+          result.code = 128 + result.signal
+        end
+        return callback(result)
+      end
+    end
+  end
+  return system(cmd, opts, on_exit)
+end
+
+-- 2. A whole-buffer format that would drop more than 30% of a file bigger than
+-- 16 KiB is refused, the buffer stays as it was.
+local function guard_apply_format()
+  local ok, runner = pcall(require, "conform.runner")
+  if not ok or runner.linkarzu_guarded then
+    return
+  end
+  runner.linkarzu_guarded = true
+  local apply_format = runner.apply_format
+  runner.apply_format = function(bufnr, original_lines, new_lines, range, ...)
+    if range == nil and original_lines and new_lines then
+      local before = #table.concat(original_lines, "\n")
+      local after = #table.concat(new_lines, "\n")
+      if before > 16 * 1024 and after < before * 0.7 then
+        vim.notify(
+          string.format(
+            "Format refused for %s: output %d bytes vs %d, it looks cut off",
+            vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":t"),
+            after,
+            before
+          ),
+          vim.log.levels.WARN
+        )
+        return false
+      end
+    end
+    return apply_format(bufnr, original_lines, new_lines, range, ...)
+  end
+end
+
+if package.loaded["conform"] then
+  guard_apply_format()
+else
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "LazyLoad",
+    group = conform_group,
+    callback = function(ev)
+      if ev.data == "conform.nvim" then
+        guard_apply_format()
+        return true
+      end
+    end,
+  })
+end
+
 return {
   "stevearc/conform.nvim",
   optional = true,

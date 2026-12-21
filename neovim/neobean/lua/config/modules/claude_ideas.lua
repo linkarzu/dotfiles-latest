@@ -3396,9 +3396,20 @@ end
 -- locals)
 local conceal_meta = (function()
   -- How full an idea's conversation is: the tokens its last reply was sent
-  -- (input + cache read + cache write), or what a compaction after it left.
+  -- (input + cache read + cache write), or what a compaction after it left,
+  -- and what that last reply ran on ("Opus 5.5 high": its model and effort).
   -- From the end of its transcript, read again only when the file changed
-  local context_cache = {} -- path -> { size, mtime, tokens }
+  local context_cache = {} -- path -> { size, mtime, tokens, model }
+  local function model_label(id, effort)
+    if type(id) ~= "string" or id == "" or id:sub(1, 1) == "<" then
+      return nil
+    end
+    -- claude-opus-5-5 -> Opus 5.5, claude-sonnet-4-5-20250929 -> Sonnet 4.5
+    local name, major, minor = id:match("^claude%-(%a+)%-(%d+)%-(%d%d?)%f[^%d]")
+    local label = name and (name:sub(1, 1):upper() .. name:sub(2) .. " " .. major .. "." .. minor)
+      or id:gsub("^claude%-", "")
+    return type(effort) == "string" and effort ~= "" and (label .. " " .. effort) or label
+  end
   local function context_tokens(session)
     local path = session
       and vim.fn.glob(vim.fn.expand("~/.claude/projects") .. "/*/" .. session .. ".jsonl", false, true)[1]
@@ -3408,13 +3419,13 @@ local conceal_meta = (function()
     end
     local hit = context_cache[path]
     if hit and hit.size == stat.size and hit.mtime == stat.mtime.sec then
-      return hit.tokens
+      return hit.tokens, hit.model
     end
     local fd = vim.uv.fs_open(path, "r", 438)
     if not fd then
       return nil
     end
-    local tokens
+    local tokens, model
     -- the last 256 KB, all of it when a pasted image or a long result pushes
     -- the last reply further back
     for _, want in ipairs({ 262144, stat.size }) do
@@ -3426,31 +3437,33 @@ local conceal_meta = (function()
         if line:find('"compact_boundary"', 1, true) then
           local ok, d = pcall(vim.json.decode, line)
           local post = ok and type(d) == "table" and type(d.compactMetadata) == "table" and d.compactMetadata.postTokens
-          if type(post) == "number" then
+          if type(post) == "number" and not tokens then
             tokens = post
-            break
           end
         elseif line:find('"type":"assistant"', 1, true) and line:find('"usage"', 1, true) then
           local ok, d = pcall(vim.json.decode, line)
           local u = ok and type(d) == "table" and not d.isSidechain and type(d.message) == "table" and d.message.usage
           if type(u) == "table" then
-            tokens = (tonumber(u.input_tokens) or 0)
+            local sent = (tonumber(u.input_tokens) or 0)
               + (tonumber(u.cache_read_input_tokens) or 0)
               + (tonumber(u.cache_creation_input_tokens) or 0)
-            if tokens > 0 then
-              break
+            if sent > 0 then
+              tokens = tokens or sent
+              model = model_label(d.message.model, d.effort or d.perTurnEffort)
             end
-            tokens = nil
           end
         end
+        if tokens and model then
+          break
+        end
       end
-      if tokens or from == 0 then
+      if tokens and model or from == 0 then
         break
       end
     end
     vim.uv.fs_close(fd)
-    context_cache[path] = { size = stat.size, mtime = stat.mtime.sec, tokens = tokens }
-    return tokens
+    context_cache[path] = { size = stat.size, mtime = stat.mtime.sec, tokens = tokens, model = model }
+    return tokens, model
   end
 
   return function(buf)
@@ -3475,13 +3488,13 @@ local conceal_meta = (function()
           local meta = parse_meta(meta_text)
           local cwd = meta.cwd or vim.fs.dirname(api.nvim_buf_get_name(buf))
           local folder = vim.fn.fnamemodify(vim.fs.normalize(cwd), ":t")
-          local tokens = context_tokens(meta.session)
+          local tokens, model = context_tokens(meta.session)
           -- on the H2's render-markdown background (Headline2Bg), the tag's own
           -- group only sets the text color
           -- only an anchor on the heading, draw_tags shows it
           local mark = api.nvim_buf_set_extmark(buf, ns_repo, h - 1, 0, {})
           -- with its size in its own color (draw_tags)
-          repo_tags[buf][mark] = tokens and { folder, math.floor(tokens / 1000 + 0.5) .. "k" } or folder
+          repo_tags[buf][mark] = tokens and { folder, math.floor(tokens / 1000 + 0.5) .. "k", model } or folder
         end
       end
     end
@@ -3543,7 +3556,7 @@ local function draw_tags(win, buf)
   for _, m in ipairs(api.nvim_buf_get_extmarks(buf, ns_repo, 0, -1, {})) do
     local tag = repo_tags[buf] and repo_tags[buf][m[1]]
     if tag then
-      items[m[2]] = type(tag) == "table" and { folder = tag[1], tokens = tag[2] } or { folder = tag }
+      items[m[2]] = type(tag) == "table" and { folder = tag[1], tokens = tag[2], model = tag[3] } or { folder = tag }
     end
   end
   for _, idea in pairs(ideas) do
@@ -3584,6 +3597,9 @@ local function draw_tags(win, buf)
           if item.tokens then
             table.insert(chunks, { " " .. item.tokens, "ClaudeIdeasTokens" })
           end
+          if item.model then
+            table.insert(chunks, { " " .. item.model, "ClaudeIdeasModel" })
+          end
           if item.text then
             table.insert(chunks, { (item.folder and " · " or "") .. item.text, item.hl })
           end
@@ -3623,11 +3639,17 @@ local function draw_tags(win, buf)
         -- on the H2's render-markdown background (Headline2Bg), the tag's own
         -- group only sets the text color
         pcall(api.nvim_buf_set_extmark, buf, ns_tag_head, h.row, h.indent, {
-          virt_text = h.item.tokens and {
-            { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } },
-            { " " .. h.item.tokens, { "Headline2Bg", "ClaudeIdeasTokens" } },
-            { " ", "Headline2Bg" },
-          } or { { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } }, { " ", "Headline2Bg" } },
+          virt_text = (function()
+            local chunks = { { h.item.folder, { "Headline2Bg", "ClaudeIdeasRepo" } } }
+            if h.item.tokens then
+              table.insert(chunks, { " " .. h.item.tokens, { "Headline2Bg", "ClaudeIdeasTokens" } })
+              if h.item.model then
+                table.insert(chunks, { " " .. h.item.model, { "Headline2Bg", "ClaudeIdeasModel" } })
+              end
+            end
+            table.insert(chunks, { " ", "Headline2Bg" })
+            return chunks
+          end)(),
           virt_text_pos = "inline",
           right_gravity = false,
         })
@@ -6918,6 +6940,8 @@ function M.setup()
     ClaudeIdeasRepo = "Comment",
     -- the conversation's size after the folder: a little brighter than it
     ClaudeIdeasTokens = "LineNr",
+    -- what its last reply ran on, after the size ("Opus 5.5 high"): dimmer
+    ClaudeIdeasModel = "Comment",
     ClaudeIdeasArchived = "DiagnosticHint",
     ClaudeIdeasYouHead = "Title",
     ClaudeIdeasYou = "Special",

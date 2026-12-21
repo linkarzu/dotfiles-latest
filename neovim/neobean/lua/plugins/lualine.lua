@@ -150,6 +150,90 @@ local function should_show_claude_ideas()
   return claude_ideas_status() ~= nil
 end
 
+-- Claude session usage, to see from the phone how much of the 5 hour session
+-- is left: the Claude logo in orange, then "34% 2h16m", the used percentage and
+-- the time left until it resets, the same numbers as the session row in
+-- sketchybar. It reads the response sketchybar's claude_usage plugin saves
+-- every minute, so it makes no API calls, and reads the file again only when
+-- it changed. White, yellow above 65%, red above 90%, like sketchybar. "--"
+-- when the reset already passed (the numbers are from before it, usually an
+-- expired token overnight) or there's no file
+local claude_usage_file = vim.fn.expand("~/.cache/sketchybar/claude-usage.json")
+local claude_usage = { mtime = nil, percent = nil, resets = nil }
+
+local function claude_usage_session()
+  local stat = vim.uv.fs_stat(claude_usage_file)
+  if not stat then
+    claude_usage.mtime, claude_usage.percent, claude_usage.resets = nil, nil, nil
+    return nil
+  end
+  if stat.mtime.sec ~= claude_usage.mtime then
+    claude_usage.mtime = stat.mtime.sec
+    local file = io.open(claude_usage_file, "r")
+    local ok, data = pcall(vim.json.decode, file and file:read("*a") or "")
+    if file then
+      file:close()
+    end
+    local session = nil
+    if ok and type(data) == "table" then
+      for _, limit in ipairs(type(data.limits) == "table" and data.limits or {}) do
+        if limit.kind == "session" then
+          session = { percent = limit.percent, resets_at = limit.resets_at }
+        end
+      end
+      if not session and type(data.five_hour) == "table" then
+        session = { percent = data.five_hour.utilization, resets_at = data.five_hour.resets_at }
+      end
+    end
+    claude_usage.percent, claude_usage.resets = nil, nil
+    if session then
+      claude_usage.percent = tonumber(session.percent) or 0
+      -- "2026-12-22T01:30:00+00:00", always UTC
+      local y, mo, d, h, mi, s = tostring(session.resets_at or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+      if y then
+        -- os.time reads the table as local time, add the local UTC offset back.
+        -- isdst false on both, as os.date("!*t") has it, so DST cancels out
+        local utc = os.time({
+          year = tonumber(y),
+          month = tonumber(mo),
+          day = tonumber(d),
+          hour = tonumber(h),
+          min = tonumber(mi),
+          sec = tonumber(s),
+          isdst = false,
+        })
+        local now = os.time()
+        claude_usage.resets = utc + os.difftime(now, os.time(os.date("!*t", now)))
+      end
+    end
+  end
+  return claude_usage
+end
+
+local function claude_usage_text()
+  local usage = claude_usage_session()
+  if not usage or not usage.percent or (usage.resets and usage.resets <= os.time()) then
+    return "--", nil
+  end
+  local percent = math.floor(usage.percent + 0.5)
+  if not usage.resets then
+    return percent .. "%", percent
+  end
+  local minutes = math.ceil((usage.resets - os.time()) / 60)
+  local left = string.format("%dh%02dm", math.floor(minutes / 60), minutes % 60)
+  return percent .. "% " .. left, percent
+end
+
+local function claude_usage_color()
+  local _, percent = claude_usage_text()
+  if percent and percent > 90 then
+    return colors["linkarzu_color11"]
+  elseif percent and percent > 65 then
+    return colors["linkarzu_color12"]
+  end
+  return colors["linkarzu_color14"]
+end
+
 -- Macro recording: I start macros by mistake with q and never saw LazyVim's
 -- faint 'recording @q' (noice's showmode status in lualine_x). While one
 -- records, a solid red ' REC @q' block shows next to the mode in lualine_a,
@@ -375,11 +459,35 @@ return {
         padding = 1,
       })
 
+      -- CLAUDE SESSION USAGE, the logo in orange and the text in its own
+      -- color, two components with no separator between them
+      table.insert(opts.sections.lualine_x, 3, create_separator())
+      table.insert(opts.sections.lualine_x, 4, {
+        function()
+          return "\u{ec82}"
+        end,
+        color = function()
+          return { fg = "#d97757", bg = colors["linkarzu_color17"] }
+        end,
+        separator = { left = "", right = "" },
+        padding = { left = 1, right = 0 },
+      })
+      table.insert(opts.sections.lualine_x, 5, {
+        function()
+          return (claude_usage_text())
+        end,
+        color = function()
+          return { fg = claude_usage_color(), bg = colors["linkarzu_color17"], gui = "bold" }
+        end,
+        separator = { left = "", right = "" },
+        padding = 1,
+      })
+
       -- SPELLING left separator
-      table.insert(opts.sections.lualine_x, 3, create_separator(should_show_spell_status))
+      table.insert(opts.sections.lualine_x, 6, create_separator(should_show_spell_status))
 
       -- SPELLING component
-      table.insert(opts.sections.lualine_x, 4, {
+      table.insert(opts.sections.lualine_x, 7, {
         get_spell_status, -- Display spell status text
         cond = should_show_spell_status,
         color = function()
@@ -390,10 +498,10 @@ return {
       })
 
       -- PERMISSIONS left separator
-      table.insert(opts.sections.lualine_x, 5, create_separator(should_show_permissions))
+      table.insert(opts.sections.lualine_x, 8, create_separator(should_show_permissions))
 
       -- PERMISSIONS component
-      table.insert(opts.sections.lualine_x, 6, {
+      table.insert(opts.sections.lualine_x, 9, {
         get_file_permissions, -- Display permissions text
         cond = should_show_permissions,
         color = function()
@@ -405,7 +513,7 @@ return {
       })
 
       -- HOSTNAME right separator
-      table.insert(opts.sections.lualine_x, 7, create_separator()) -- For hostname, no condition needed
+      table.insert(opts.sections.lualine_x, 10, create_separator()) -- For hostname, no condition needed
 
       -- -- HOSTNAME components
       -- local hostname_with_others = create_hostname_component(has_additional_components)

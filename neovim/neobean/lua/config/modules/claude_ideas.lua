@@ -2420,17 +2420,16 @@ local function system_prompt(idea)
       .. " another idea, as context for it: read that section first (the run lists where it is). When it"
       .. " lists the linked idea's conversation transcript (JSONL), search it with grep or jq for what the"
       .. " section doesn't say; don't read it whole, it can be huge.",
-    "- This section is one conversation resumed on every run: all you read stays in it, is read again on"
-      .. " every later call and fills it up until it compacts. So hand work that reads a lot and comes back"
-      .. " small to a subagent (Agent tool: Explore to find code, general-purpose to research or run a"
-      .. " multi-step task, web-fetch for pages) and keep only its report: searching or reading across many"
-      .. " files or a big one to answer a question, transcripts (JSONL), logs, git history, long command"
-      .. " output, web research. Give it a clear brief (the goal, where to look, what you already know,"
-      .. " what to report back) and ask for a short report with file:line references. Do it yourself"
-      .. " when it's a lookup or two (one file, one grep) and when you read the code you're about to change."
-      .. " Run agents in the foreground (run_in_background false), or wait for their result before your"
-      .. " final message: this run ends with your reply and takes a background agent with it. Agents don't"
-      .. " touch the note or ask the user: you write their findings in the note and ask the questions.",
+    "- Do the work yourself: read the code, files and images you need, build and change things in this"
+      .. " conversation, which knows what the user already decided. Use a subagent (Agent tool) only for"
+      .. " reading that's big and comes back small: transcripts (JSONL), logs, long git history, long"
+      .. " command output, web research (web-fetch for pages). Pass model \"sonnet\" (web-fetch as it is)."
+      .. " Never hand a subagent building, writing or changing files, and never run several agents at once,"
+      .. " even when a skill suggests parallel agents: each starts with no context, rereads the same files"
+      .. " and costs a lot. Give it a clear brief (the goal, where to look, what you already know, what to"
+      .. " report back) and ask for a short report. Run it in the foreground (run_in_background false):"
+      .. " this run ends with your reply and takes a background agent with it. Agents don't touch the note"
+      .. " or ask the user: you write their findings in the note and ask the questions.",
     '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
       .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
     "- Match the Markdown style of the user's note.",

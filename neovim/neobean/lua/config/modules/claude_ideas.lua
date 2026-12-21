@@ -6861,32 +6861,45 @@ function M.interrupt()
   })
 end
 
--- Heading guard: a stray edit that breaks an idea's "## " (2026-12-21 15:04,
--- an `af<Esc>` typed from the phone over mosh made "## NixOS ... (part 3)"
--- "#f# NixOS ...") hid the whole section: Claude got "Your heading is gone",
--- its log and @cl; lines fell into the idea above, and auto-save's formatter
--- wrapped the line 4 s later, so `u` only undid the wrap. Right after a change
--- (TextChanged, InsertLeave) the heading goes back to its last good line when
--- the title after the broken marker is still the same, joined to the same undo
--- step so `u` undoes both. A real rename (text after "## ") stays a heading and
--- becomes the new good line; a heading deleted with its title isn't touched.
+-- Heading lock: an idea's "## " line is only changed by the plugin (Claude's
+-- rename_section_heading sets idea.title first, new ideas and moves set it in
+-- idea_for), never by hand. 2026-12-21 15:04 an `af<Esc>` typed from the phone
+-- over mosh made "## NixOS ... (part 3)" "#f# NixOS ...": the section vanished,
+-- Claude got "Your heading is gone", its log and @cl; lines fell into the idea
+-- above, and auto-save's formatter wrapped the line 4 s later, so `u` only
+-- undid the wrap. Right after a change (TextChanged, InsertLeave, before
+-- auto-save formats) any hand edit to the heading line, its ## or its title,
+-- is undone with a warning, joined to the same undo step so `u` takes back both.
+-- To rename, ask Claude in the section. Left alone: a heading deleted with dd
+-- (its mark lands on the blank line under it), the whole section deleted or
+-- moved (the hidden line under the mark isn't this idea's), a change right
+-- after `u` (undojoin refuses), and a line the formatter changes back twice in
+-- 10 s (accepted, so the lock and auto-save can't loop).
 -- In moves: the file is at Lua's 200 locals limit
-moves.good_heads = {} -- session -> last line seen as "## ..."
+moves.head_reverts = {} -- session -> { line, n, at }
 function moves.guard_heads(buf)
   for session, idea in pairs(ideas) do
-    if idea.buf == buf and idea.head_mark and api.nvim_buf_is_valid(buf) then
-      local pos = api.nvim_buf_get_extmark_by_id(buf, ns_head, idea.head_mark, {})
-      local row = pos[1]
+    if idea.buf == buf and idea.head_mark and idea.title and api.nvim_buf_is_valid(buf) then
+      local row = api.nvim_buf_get_extmark_by_id(buf, ns_head, idea.head_mark, {})[1]
       local line = row and line_at(buf, row)
-      local good = moves.good_heads[session]
-      if line and line:match("^##%s+%S") then
-        moves.good_heads[session] = line
-      elseif line and good and line ~= good then
-        local title = good:match("^##%s+(.-)%s*$")
-        local rest = line:match("^%S+%s+(.-)%s*$")
-        if title and rest == title and pcall(vim.cmd, "undojoin") then
+      local good = "## " .. idea.title
+      if line and line ~= good and not blank(line) and not line:match(meta_pattern) then
+        -- this idea's hidden line must still be right under it
+        local next_row = row + 1
+        while next_row < api.nvim_buf_line_count(buf) and blank(line_at(buf, next_row)) do
+          next_row = next_row + 1
+        end
+        local meta = (line_at(buf, next_row) or ""):match(meta_pattern)
+        local last = moves.head_reverts[session]
+        local looping = last and last.line == line and last.n >= 2 and vim.uv.now() - last.at < 10000
+        if meta and parse_meta(meta).session == session and not looping and pcall(vim.cmd, "undojoin") then
           api.nvim_buf_set_lines(buf, row, row + 1, false, { good })
-          vim.notify("Put the heading back, a stray edit broke its ##:\n" .. good, vim.log.levels.WARN)
+          local n = (last and last.line == line) and last.n + 1 or 1
+          moves.head_reverts[session] = { line = line, n = n, at = vim.uv.now() }
+          vim.notify(
+            "A Claude idea's heading is locked, put it back (to rename it, ask Claude in the section):\n" .. good,
+            vim.log.levels.WARN
+          )
         end
       end
     end
@@ -6959,7 +6972,7 @@ function M.setup()
     end,
   })
   -- right away, before auto-save's formatter wraps a broken heading
-  api.nvim_create_autocmd({ "BufWinEnter", "TextChanged", "InsertLeave" }, {
+  api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
     group = group,
     pattern = "*.md",
     callback = function(ev)

@@ -6861,6 +6861,38 @@ function M.interrupt()
   })
 end
 
+-- Heading guard: a stray edit that breaks an idea's "## " (2026-12-21 15:04,
+-- an `af<Esc>` typed from the phone over mosh made "## NixOS ... (part 3)"
+-- "#f# NixOS ...") hid the whole section: Claude got "Your heading is gone",
+-- its log and @cl; lines fell into the idea above, and auto-save's formatter
+-- wrapped the line 4 s later, so `u` only undid the wrap. Right after a change
+-- (TextChanged, InsertLeave) the heading goes back to its last good line when
+-- the title after the broken marker is still the same, joined to the same undo
+-- step so `u` undoes both. A real rename (text after "## ") stays a heading and
+-- becomes the new good line; a heading deleted with its title isn't touched.
+-- In moves: the file is at Lua's 200 locals limit
+moves.good_heads = {} -- session -> last line seen as "## ..."
+function moves.guard_heads(buf)
+  for session, idea in pairs(ideas) do
+    if idea.buf == buf and idea.head_mark and api.nvim_buf_is_valid(buf) then
+      local pos = api.nvim_buf_get_extmark_by_id(buf, ns_head, idea.head_mark, {})
+      local row = pos[1]
+      local line = row and line_at(buf, row)
+      local good = moves.good_heads[session]
+      if line and line:match("^##%s+%S") then
+        moves.good_heads[session] = line
+      elseif line and good and line ~= good then
+        local title = good:match("^##%s+(.-)%s*$")
+        local rest = line:match("^%S+%s+(.-)%s*$")
+        if title and rest == title and pcall(vim.cmd, "undojoin") then
+          api.nvim_buf_set_lines(buf, row, row + 1, false, { good })
+          vim.notify("Put the heading back, a stray edit broke its ##:\n" .. good, vim.log.levels.WARN)
+        end
+      end
+    end
+  end
+end
+
 function M.setup()
   register_snippets()
   vim.defer_fn(saved.prune_run_diffs, 3000)
@@ -6924,6 +6956,14 @@ function M.setup()
         return true -- deletes this autocmd
       end
       start_if_daily(ev.buf)
+    end,
+  })
+  -- right away, before auto-save's formatter wraps a broken heading
+  api.nvim_create_autocmd({ "BufWinEnter", "TextChanged", "InsertLeave" }, {
+    group = group,
+    pattern = "*.md",
+    callback = function(ev)
+      moves.guard_heads(ev.buf)
     end,
   })
   local pending = {}

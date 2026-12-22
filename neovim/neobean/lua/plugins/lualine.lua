@@ -474,7 +474,9 @@ return {
       })
       table.insert(opts.sections.lualine_x, 5, {
         function()
-          return (claude_usage_text())
+          -- % starts a statusline item, "35% " is E539 and lualine stops
+          -- drawing the whole statusline, so it goes in as %%
+          return (claude_usage_text():gsub("%%", "%%%%"))
         end,
         color = function()
           return { fg = claude_usage_color(), bg = colors["linkarzu_color17"], gui = "bold" }

@@ -1664,8 +1664,11 @@ end
 
 -- With no question waiting it shows Claude's last answer again (M.result),
 -- so I can still reply in the box with R after closing it
+-- A question from another day's note counts too, also when I haven't opened
+-- that note since Neovim started (saved.load_questions)
 function M.answer()
   acknowledge()
+  saved.load_questions()
   if #requests == 0 then
     M.result()
   elseif #requests == 1 then
@@ -6785,6 +6788,40 @@ local function notes_root()
   local daily_note = require("config.modules.daily_note")
   local dir = daily_note.dir_for_cwd()
   return daily_note.notes_root(dir) or dir
+end
+
+-- <leader>aq: a question saved before a restart came back only when its note
+-- was opened (restore_status), so yesterday's was missing from the menu with
+-- just today's note open (2026-12-23). The notes with a saved question that
+-- isn't waiting here yet load in the background, the window stays as it is
+function saved.load_questions()
+  local waiting = {}
+  for _, req in ipairs(requests) do
+    waiting[req.idea.session] = true
+  end
+  local cmd = { "rg", "--files-with-matches", "--no-ignore", "--fixed-strings", "--glob", "*.md" }
+  local missing = false
+  for session in pairs(saved.questions()) do
+    if not waiting[session] then
+      missing = true
+      vim.list_extend(cmd, { "-e", "<!-- claude session=" .. session })
+    end
+  end
+  if not missing then
+    return
+  end
+  table.insert(cmd, notes_root())
+  local result = vim.system(cmd, { text = true }):wait()
+  for file in (result.stdout or ""):gmatch("[^\n]+") do
+    if not is_archive(file) then
+      local ok, buf = pcall(load_note, file)
+      if ok then
+        restore_status(buf)
+      else
+        vim.notify("Couldn't load " .. file .. ": " .. tostring(buf), vim.log.levels.WARN, { title = "Claude" })
+      end
+    end
+  end
 end
 
 -- Counts the ideas that wait on me (sent.waiting: ended pending or have

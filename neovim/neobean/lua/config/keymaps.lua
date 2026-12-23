@@ -1241,6 +1241,7 @@ local function handle_image_paste(img_dir)
         -- remove warning: Cannot assign `string|nil` to parameter `string`
         if not assets_dir then
           print("Assets directory not found, cannot proceed with search.")
+          require("auto-save").on()
           return
         end
         -- Get the parent directory of assets_dir (removing /img/imgs)
@@ -1284,6 +1285,8 @@ local function handle_image_paste(img_dir)
           default = "avif",
         }, function(selected_ext)
           if not selected_ext then
+            print("Image pasting canceled.")
+            require("auto-save").on()
             return
           end
           -- Define proceed_with_paste with proper parameter names
@@ -1313,7 +1316,6 @@ local function handle_image_paste(img_dir)
                     vim.api.nvim_put({ "__" }, "c", true, true)
                     vim.cmd("normal! h")
                     vim.cmd("silent! update")
-                    vim.cmd("edit!")
                     require("auto-save").on()
                   else
                     print("No image pasted. File not updated.")
@@ -1376,7 +1378,6 @@ local function handle_image_paste(img_dir)
               vim.api.nvim_put({ "__" }, "c", true, true)
               vim.cmd("normal! h") -- Position cursor between underscores
               vim.cmd("silent! update")
-              vim.cmd("edit!")
               require("auto-save").on()
             else
               print("No image pasted. File not updated.")
@@ -1424,109 +1425,6 @@ end
 vim.keymap.set({ "n", "i" }, "<M-1>", process_image, { desc = "[P]Paste image 'assets' directory" })
 
 -------------------------------------------------------------------------------
-
--- Rename image under cursor lamw25wmal
--- If the image is referenced multiple times in the file, it will also rename
--- all the other occurrences in the file
-vim.keymap.set("n", "<leader>iR", function()
-  local function get_image_path()
-    -- Get the current line
-    local line = vim.api.nvim_get_current_line()
-    -- Pattern to match image path in Markdown
-    local image_pattern = "%[.-%]%((.-)%)"
-    -- Extract relative image path
-    local _, _, image_path = string.find(line, image_pattern)
-    return image_path
-  end
-  -- Get the image path
-  local image_path = get_image_path()
-  if not image_path then
-    vim.api.nvim_echo({ { "No image found under the cursor", "WarningMsg" } }, false, {})
-    return
-  end
-  -- Check if it's a URL
-  if string.sub(image_path, 1, 4) == "http" then
-    vim.api.nvim_echo({ { "URL images cannot be renamed.", "WarningMsg" } }, false, {})
-    return
-  end
-  -- Get absolute paths
-  local current_file_path = vim.fn.expand("%:p:h")
-  local absolute_image_path = current_file_path .. "/" .. image_path
-  -- Check if file exists
-  if vim.fn.filereadable(absolute_image_path) == 0 then
-    vim.api.nvim_echo(
-      { { "Image file does not exist:\n", "ErrorMsg" }, { absolute_image_path, "ErrorMsg" } },
-      false,
-      {}
-    )
-    return
-  end
-  -- Get directory and extension of current image
-  local dir = vim.fn.fnamemodify(absolute_image_path, ":h")
-  local ext = vim.fn.fnamemodify(absolute_image_path, ":e")
-  local current_name = vim.fn.fnamemodify(absolute_image_path, ":t:r")
-  -- Prompt for new name
-  vim.ui.input({ prompt = "Enter new name (without extension): ", default = current_name }, function(new_name)
-    if not new_name or new_name == "" then
-      vim.api.nvim_echo({ { "Rename cancelled", "WarningMsg" } }, false, {})
-      return
-    end
-    -- Construct new path
-    local new_absolute_path = dir .. "/" .. new_name .. "." .. ext
-    -- Check if new filename already exists
-    if vim.fn.filereadable(new_absolute_path) == 1 then
-      vim.api.nvim_echo({ { "File already exists: " .. new_absolute_path, "ErrorMsg" } }, false, {})
-      return
-    end
-    -- Rename the file
-    local success, err = os.rename(absolute_image_path, new_absolute_path)
-    if success then
-      -- Get the old and new filenames (without path)
-      local old_filename = vim.fn.fnamemodify(absolute_image_path, ":t")
-      local new_filename = vim.fn.fnamemodify(new_absolute_path, ":t")
-      -- -- Debug prints
-      -- print("Old filename:", old_filename)
-      -- print("New filename:", new_filename)
-      -- Get buffer content
-      local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-      -- print("Number of lines in buffer:", #lines)
-      -- Replace the text in each line that contains the old filename
-      for i = 0, #lines - 1 do
-        local line = lines[i + 1]
-        -- First find the image markdown pattern with explicit end
-        local img_start, img_end = line:find("!%[.-%]%(.-%)")
-        if img_start and img_end then
-          -- Get just the exact markdown part without any extras
-          local markdown_part = line:match("!%[.-%]%(.-%)")
-          -- Replace old filename with new filename
-          local escaped_old = old_filename:gsub("[%-%.%+%[%]%(%)%$%^%%%?%*]", "%%%1")
-          local escaped_new = new_filename:gsub("[%%]", "%%%%")
-          -- Replace in the exact markdown part
-          local new_markdown = markdown_part:gsub(escaped_old, escaped_new)
-          -- Replace that exact portion in the line
-          vim.api.nvim_buf_set_text(
-            0,
-            i,
-            img_start - 1,
-            i,
-            img_start + #markdown_part - 1, -- Use exact length of markdown part
-            { new_markdown }
-          )
-        end
-      end
-      -- "Update" saves only if the buffer has been modified since the last save
-      vim.cmd("update")
-      vim.api.nvim_echo({
-        { "Image renamed successfully", "Normal" },
-      }, false, {})
-    else
-      vim.api.nvim_echo({
-        { "Failed to rename image:\n", "ErrorMsg" },
-        { tostring(err), "ErrorMsg" },
-      }, false, {})
-    end
-  end)
-end, { desc = "[P]Rename image under cursor" })
 
 -- HACK: Upload images from Neovim to Imgur
 -- https://youtu.be/Lzl_0SzbUBo
@@ -1787,327 +1685,27 @@ vim.keymap.set({ "n", "i" }, "<M-i>", function()
   end, 100)
 end, { desc = "[P]Paste image to Imgur" })
 
--- -- Upload images to imgur, this uploads the images UN-authentiated, it means
--- -- it uploads them anonymously, not tied to your account
--- -- used this as a start
--- -- https://github.com/evanpurkhiser/image-paste.nvim/blob/main/lua/image-paste.lua
--- -- Configuration:
--- -- Path to your environment variables file
--- local env_file_path = vim.fn.expand("~/Library/Mobile Documents/com~apple~CloudDocs/github/imgur_credentials")
--- vim.keymap.set({ "n", "v", "i" }, "<C-f>", function()
---   print("UPLOADING IMAGE TO IMGUR...")
---   -- Slight delay to show the message
---   vim.defer_fn(function()
---     -- Function to read environment variables from the specified file
---     local function load_env_variables()
---       local env_vars = {}
---       local file = io.open(env_file_path, "r")
---       if file then
---         for line in file:lines() do
---           for key, value in string.gmatch(line, 'export%s+([%w_]+)="([^"]+)"') do
---             env_vars[key] = value
---           end
---         end
---         file:close()
---       else
---         print("Failed to open " .. env_file_path .. " to load environment variables.")
---       end
---       return env_vars
---     end
---     -- Load environment variables
---     local env_vars = load_env_variables()
---     -- Retrieve the Imgur Client ID from the loaded environment variables
---     local imgur_client_id = env_vars["IMGUR_CLIENT_ID"]
---     if not imgur_client_id or imgur_client_id == "" then
---       print("Imgur Client ID not found. Please set IMGUR_CLIENT_ID in your environment file.")
---       return
---     end
---     -- Function to execute image upload command to Imgur
---     local function upload_to_imgur()
---       local upload_command = string.format(
---         [[
---         osascript -e "get the clipboard as «class PNGf»" | sed "s/«data PNGf//; s/»//" | xxd -r -p \
---         | curl --silent --fail --request POST --form "image=@-" \
---           --header "Authorization: Client-ID %s" "https://api.imgur.com/3/upload" \
---         | jq --raw-output .data.link
---       ]],
---         imgur_client_id
---       )
---       local url = nil
---       vim.fn.jobstart(upload_command, {
---         stdout_buffered = true,
---         on_stdout = function(_, data)
---           url = vim.fn.join(data):gsub("^%s*(.-)%s*$", "%1")
---         end,
---         on_exit = function(_, exit_code)
---           if exit_code == 0 and url ~= "" then
---             -- Format the URL as Markdown
---             local markdown_url = string.format("![imgur](%s)", url)
---             print("Image uploaded to Imgur: " .. markdown_url)
---             -- Insert formatted Markdown link into buffer at cursor position
---             local row, col = unpack(vim.api.nvim_win_get_cursor(0))
---             vim.api.nvim_buf_set_text(0, row - 1, col, row - 1, col, { markdown_url })
---           else
---             print("Failed to upload image to Imgur.")
---           end
---         end,
---       })
---     end
---     -- Call the upload function
---     upload_to_imgur()
---   end, 100)
--- end, { desc = "[P]Paste image to Imgur" })
-
 -- ############################################################################
 
 -- HACK: Upload images from Neovim to Imgur
 -- https://youtu.be/Lzl_0SzbUBo
 --
--- Open image under cursor in the Preview app (macOS)
-vim.keymap.set("n", "<leader>io", function()
-  local function get_image_path()
-    -- Get the current line
-    local line = vim.api.nvim_get_current_line()
-    -- Pattern to match image path in Markdown
-    local image_pattern = "%[.-%]%((.-)%)"
-    -- Extract relative image path
-    local _, _, image_path = string.find(line, image_pattern)
-    return image_path
-  end
-  -- Get the image path
-  local image_path = get_image_path()
-  if image_path then
-    -- Check if the image path starts with "http" or "https"
-    if string.sub(image_path, 1, 4) == "http" then
-      print("URL image, use 'gx' to open it in the default browser.")
-    else
-      -- Construct absolute image path
-      local current_file_path = vim.fn.expand("%:p:h")
-      local absolute_image_path = current_file_path .. "/" .. image_path
-      -- Construct command to open image in Preview
-      local command = "open -a Preview " .. vim.fn.shellescape(absolute_image_path)
-      -- Execute the command
-      local success = os.execute(command)
-      if success then
-        print("Opened image in Preview: " .. absolute_image_path)
-      else
-        print("Failed to open image in Preview: " .. absolute_image_path)
-      end
-    end
-  else
-    print("No image found under the cursor")
-  end
-end, { desc = "[P](macOS) Open image under cursor in Preview" })
+-- Keymaps for the image under the cursor, or the line's first image when the
+-- cursor isn't on one. They work with ./, ~/ and / paths, see
+-- lua/config/modules/images.lua
+local function image_keymap(key, action, desc)
+  vim.keymap.set("n", "<leader>i" .. key, function()
+    require("config.modules.images")[action]()
+  end, { desc = desc })
+end
 
--- Copy the full path of the image under the cursor to the system clipboard
-vim.keymap.set("n", "<leader>ip", function()
-  local line = vim.api.nvim_get_current_line()
-  local _, _, image_path = string.find(line, "%[.-%]%((.-)%)")
-
-  if not image_path then
-    vim.notify("No image found under the cursor", vim.log.levels.WARN)
-    return
-  end
-
-  local full_image_path = image_path
-  if not image_path:match("^https?://") then
-    if not image_path:match("^/") then
-      full_image_path = vim.fn.expand("%:p:h") .. "/" .. image_path
-    end
-    full_image_path = vim.fn.fnamemodify(full_image_path, ":p")
-  end
-
-  vim.fn.setreg("+", full_image_path)
-  vim.notify("Copied image path: " .. full_image_path, vim.log.levels.INFO)
-end, { desc = "[P]Copy full image path to system clipboard" })
-
--- ############################################################################
-
--- HACK: Upload images from Neovim to Imgur
--- https://youtu.be/Lzl_0SzbUBo
---
--- Open image under cursor in Finder (macOS)
---
--- THIS ONLY WORKS IF YOU'RE NNNNNOOOOOOTTTTT USING ABSOLUTE PATHS,
--- BUT INSTEAD YOURE USING RELATIVE PATHS
---
--- If using absolute paths, use the default `gx` to open the image instead
-vim.keymap.set("n", "<leader>if", function()
-  local function get_image_path()
-    -- Get the current line
-    local line = vim.api.nvim_get_current_line()
-    -- Pattern to match image path in Markdown
-    local image_pattern = "%[.-%]%((.-)%)"
-    -- Extract relative image path
-    local _, _, image_path = string.find(line, image_pattern)
-    return image_path
-  end
-  -- Get the image path
-  local image_path = get_image_path()
-  if image_path then
-    -- Check if the image path starts with "http" or "https"
-    if string.sub(image_path, 1, 4) == "http" then
-      print("URL image, use 'gx' to open it in the default browser.")
-    else
-      -- Construct absolute image path
-      local current_file_path = vim.fn.expand("%:p:h")
-      local absolute_image_path = current_file_path .. "/" .. image_path
-      -- Open the containing folder in Finder or forklift and select the image file
-      -- Line below for finder
-      -- local command = "open -R " .. vim.fn.shellescape(absolute_image_path)
-      -- Line below for forklift
-      local command = "open -a ForkLift " .. vim.fn.shellescape(absolute_image_path)
-      local success = vim.fn.system(command)
-      if success == 0 then
-        print("Opened image in Finder: " .. absolute_image_path)
-      else
-        print("Failed to open image in Finder: " .. absolute_image_path)
-      end
-    end
-  else
-    print("No image found under the cursor")
-  end
-end, { desc = "[P](macOS) Open image under cursor in Finder" })
-
--- ############################################################################
-
--- HACK: Upload images from Neovim to Imgur
--- https://youtu.be/Lzl_0SzbUBo
---
--- Delete image file under cursor using trash app (macOS)
-vim.keymap.set("n", "<leader>id", function()
-  local function get_image_path()
-    local line = vim.api.nvim_get_current_line()
-    local image_pattern = "%[.-%]%((.-)%)"
-    local _, _, image_path = string.find(line, image_pattern)
-    if not image_path then
-      local typst_pattern = '#?image%(%s*"([^"]+)"'
-      _, _, image_path = string.find(line, typst_pattern)
-    end
-    return image_path
-  end
-  local image_path = get_image_path()
-  if not image_path then
-    vim.api.nvim_echo({ { "No image found under the cursor", "WarningMsg" } }, false, {})
-    return
-  end
-  if string.sub(image_path, 1, 4) == "http" then
-    vim.api.nvim_echo({ { "URL image cannot be deleted from disk.", "WarningMsg" } }, false, {})
-    return
-  end
-  local current_file_path = vim.fn.expand("%:p:h")
-  local absolute_image_path = current_file_path .. "/" .. image_path
-  -- Check if file exists
-  if vim.fn.filereadable(absolute_image_path) == 0 then
-    vim.api.nvim_echo(
-      { { "Image file does not exist:\n", "ErrorMsg" }, { absolute_image_path, "ErrorMsg" } },
-      false,
-      {}
-    )
-    return
-  end
-  if vim.fn.executable("trash") == 0 then
-    vim.api.nvim_echo({
-      { "- Trash utility not installed. Make sure to install it first\n", "ErrorMsg" },
-      { "- In macOS run `brew install trash`\n", nil },
-    }, false, {})
-    return
-  end
-  -- Cannot see the popup as the cursor is on top of the image name, so saving
-  -- its position, will move it to the top and then move it back
-  local current_pos = vim.api.nvim_win_get_cursor(0) -- Save cursor position
-  vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- Move to top
-  vim.ui.select({ "yes", "no" }, { prompt = "Delete image file? " }, function(choice)
-    vim.api.nvim_win_set_cursor(0, current_pos) -- Move back to image line
-    if choice == "yes" then
-      local success, _ = pcall(function()
-        vim.fn.system({ "trash", vim.fn.fnameescape(absolute_image_path) })
-      end)
-      -- Verify if file still exists after deletion attempt
-      if success and vim.fn.filereadable(absolute_image_path) == 1 then
-        -- Try with rm if trash deletion failed
-        -- Keep in mind that if deleting with `rm` the images won't go to the
-        -- macos trash app, they'll be gone
-        -- This is useful in case trying to delete imaes mounted in a network
-        -- drive, like for my blogpost lamw25wmal
-        --
-        -- Cannot see the popup as the cursor is on top of the image name, so saving
-        -- its position, will move it to the top and then move it back
-        current_pos = vim.api.nvim_win_get_cursor(0) -- Save cursor position
-        vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- Move to top
-        vim.ui.select({ "yes", "no" }, { prompt = "Trash deletion failed. Try with rm command? " }, function(rm_choice)
-          vim.api.nvim_win_set_cursor(0, current_pos) -- Move back to image line
-          if rm_choice == "yes" then
-            local rm_success, _ = pcall(function()
-              vim.fn.system({ "rm", vim.fn.fnameescape(absolute_image_path) })
-            end)
-            if rm_success and vim.fn.filereadable(absolute_image_path) == 0 then
-              vim.api.nvim_echo({
-                { "Image file deleted from disk using rm:\n", "Normal" },
-                { absolute_image_path, "Normal" },
-              }, false, {})
-              -- require("image").clear()
-              vim.cmd("edit!")
-              vim.cmd("normal! dd")
-            else
-              vim.api.nvim_echo({
-                { "Failed to delete image file with rm:\n", "ErrorMsg" },
-                { absolute_image_path, "ErrorMsg" },
-              }, false, {})
-            end
-          end
-        end)
-      elseif success and vim.fn.filereadable(absolute_image_path) == 0 then
-        vim.api.nvim_echo({
-          { "Image file deleted from disk:\n", "Normal" },
-          { absolute_image_path, "Normal" },
-        }, false, {})
-        -- require("image").clear()
-        vim.cmd("edit!")
-        vim.cmd("normal! dd")
-      else
-        vim.api.nvim_echo({
-          { "Failed to delete image file:\n", "ErrorMsg" },
-          { absolute_image_path, "ErrorMsg" },
-        }, false, {})
-      end
-    else
-      vim.api.nvim_echo({ { "Image deletion canceled.", "Normal" } }, false, {})
-    end
-  end)
-end, { desc = "[P](macOS) Delete image file under cursor" })
-
--- ############################################################################
-
--- -- HACK: Upload images from Neovim to Imgur
--- -- https://youtu.be/Lzl_0SzbUBo
--- --
--- -- Refresh the images in the current buffer
--- -- Useful if you delete an actual image file and want to see the changes
--- -- without having to re-open neovim
--- vim.keymap.set("n", "<leader>ir", function()
---   -- First I clear the images
---   -- require("image").clear()
---   -- I'm using [[ ]] to escape the special characters in a command
---   -- vim.cmd([[lua require("image").clear()]])
---   -- Reloads the file to reflect the changes
---   vim.cmd("edit!")
---   print("Images refreshed")
--- end, { desc = "[P]Refresh images" })
-
--- ############################################################################
-
--- -- HACK: Upload images from Neovim to Imgur
--- -- https://youtu.be/Lzl_0SzbUBo
--- --
--- -- Set up a keymap to clear all images in the current buffer
--- vim.keymap.set("n", "<leader>ic", function()
---   -- This is the command that clears the images
---   -- require("image").clear()
---   -- I'm using [[ ]] to escape the special characters in a command
---   -- vim.cmd([[lua require("image").clear()]])
---   print("Images cleared")
--- end, { desc = "[P]Clear images" })
+image_keymap("o", "open_preview", "[P](macOS) Open image under cursor in Preview")
+image_keymap("f", "open_finder", "[P](macOS) Open image under cursor in Finder")
+image_keymap("p", "copy_path", "[P]Copy full image path to system clipboard")
+-- Also updates the note's other links to the same image lamw25wmal
+image_keymap("R", "rename", "[P]Rename image under cursor")
+-- Moves the file to the trash and removes its link from the note
+image_keymap("d", "delete", "[P](macOS) Delete image file under cursor")
 
 -- ############################################################################
 --                         Begin of markdown section

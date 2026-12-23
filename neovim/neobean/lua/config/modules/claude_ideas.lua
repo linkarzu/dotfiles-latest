@@ -1538,11 +1538,39 @@ function saved.prune_run_diffs()
   end
 end
 
+-- What I already have on screen doesn't open again by itself when its box
+-- closes: a question (req) or an idea's answer leaves the queue. Read or
+-- answered with K, <leader>aq or <leader>af during the quiet wait it still
+-- popped up up to 10 s later, also after I had replied (2026-12-23)
+function saved.unqueue(idea, req)
+  for i = #queue, 1, -1 do
+    local item = queue[i]
+    if req and item.req == req or not req and item.idea == idea then
+      table.remove(queue, i)
+    end
+  end
+end
+
+-- The K box and the <leader>af float show the idea's answer and its waiting
+-- questions: none of them opens again (a question stays waiting, on its
+-- heading and in <leader>aq) and lualine stops showing the answer as done
+function saved.saw(idea)
+  saved.unqueue(idea)
+  for _, req in ipairs(idea_requests(idea)) do
+    saved.unqueue(idea, req)
+  end
+  if idea.last and not idea.last.seen then
+    idea.last.seen = true
+    publish()
+  end
+end
+
 -- auto = it opened by itself, its first box ignores keys for half a second.
 -- on_cancel: called when I close a question box without answering (dispatch)
 local function open_request(req, auto, on_cancel)
   local idea = req.idea
   box_idea = idea
+  saved.unqueue(idea, req)
   local on_goto = function()
     goto_idea(idea)
   end
@@ -1660,11 +1688,7 @@ local function show_result(idea, auto)
   box_idea = idea
   -- this answer is on screen now: a copy still queued (its run ended during
   -- the quiet wait and I opened it with <leader>aq) would open again on close
-  for i = #queue, 1, -1 do
-    if queue[i].idea == idea then
-      table.remove(queue, i)
-    end
-  end
+  saved.unqueue(idea)
   local last = idea.last
   -- the heading goes on the box's first lines, the title only says how it ended
   show_text({
@@ -1814,6 +1838,8 @@ function saved.load_last(idea)
         at = idea.finished or vim.fn.getftime(path),
         pending = idea.status == "pending",
         failed = idea.status == "error",
+        -- an old answer I'm opening now, not a new one for lualine
+        seen = true,
       }
       return idea.last
     end
@@ -3026,7 +3052,8 @@ local function finish(idea, code, stderr)
     clear_inflight(idea)
     local msg = idea.result or vim.trim(stderr or "")
     idea.last = {
-      text = msg ~= "" and msg or ("claude exited with " .. code),
+      text = msg ~= "" and msg
+        or (code > 128 and "claude was killed by signal " .. (code - 128) or "claude exited with " .. code),
       at = idea.finished,
       failed = true,
       asked = idea.asked,
@@ -3423,7 +3450,9 @@ dispatch = function(idea, quiet)
     end,
   }, function(obj)
     vim.schedule(function()
-      finish(idea, obj.code, table.concat(stderr))
+      -- killed from outside (kill, out of memory) it has code 0 and a signal,
+      -- which logged the run as done (2026-12-23): 128 + signal, like a shell
+      finish(idea, obj.signal ~= 0 and 128 + obj.signal or obj.code, table.concat(stderr))
     end)
   end)
   if not ok then
@@ -5030,7 +5059,14 @@ function M.summon()
       -- and one in another day's daily note runs in today's
       buf, sec = moves.live_to_today(buf, sec)
     end
-    dispatch(idea_for(buf, sec))
+    local idea = idea_for(buf, sec)
+    -- I go on with new lines: the last answer, still waiting to pop up,
+    -- doesn't open over them anymore (K shows it). Not in dispatch: lines
+    -- finish sends by itself come right after an answer I haven't seen
+    if not idea.job and #pending_blocks(idea, sec) > 0 then
+      saved.unqueue(idea)
+    end
+    dispatch(idea)
     return
   end
   -- an idea that lost its hidden line (it has a Claude log) can be
@@ -5719,6 +5755,11 @@ function M.float()
     api.nvim_create_autocmd("WinLeave", {
       buffer = buf,
       callback = function()
+        -- what came in while it was open, I read it there
+        local shown = float.only and ideas[float.only]
+        if shown then
+          saved.saw(shown)
+        end
         local win = float.win
         vim.schedule(function()
           if win and api.nvim_win_is_valid(win) and api.nvim_get_current_win() ~= win then
@@ -5758,6 +5799,7 @@ function M.float()
     end
   end
   view_render(float)
+  saved.saw(idea)
   api.nvim_win_set_cursor(float.win, { 1, 0 })
   view_timer(float)
 end
@@ -7404,6 +7446,9 @@ function M.idea_box()
   acknowledge()
   local idea = M._idea_for(buf, sec)
   local last = saved.load_last(idea)
+  -- the box below shows its answer and questions
+  box_idea = idea
+  saved.saw(idea)
   local runs = saved.runs()
   local dead = not idea.job and saved.dead_run(idea.session, runs)
   local waiting = idea_requests(idea)
@@ -7493,8 +7538,10 @@ function M.idea_box()
       goto_idea(idea)
     end,
     on_reply = function()
-      if #waiting > 0 then
-        open_request(waiting[1])
+      -- as it is now: one can come in while this box is open
+      local req = idea_requests(idea)[1]
+      if req then
+        open_request(req)
         return
       end
       -- the question it ended with, the "Result:" line left out

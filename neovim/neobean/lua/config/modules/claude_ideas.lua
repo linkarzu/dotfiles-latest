@@ -2498,7 +2498,8 @@ local function system_prompt(idea)
       .. " or ask the user: you write their findings in the note and ask the questions.",
     '- Never end your final message with a question or an offer ("Want me to...?"): if you need a decision'
       .. " or would offer more work, call mcp__ideas__ask_user before you finish and act on the answer.",
-    "- Match the Markdown style of the user's note.",
+    "- Match the Markdown style of the user's note. When a quote or code block belongs to a bullet,"
+      .. " indent it under that bullet so the list stays one list.",
     "- An email you draft goes in the note inside a ```txt code block (subject line first, one line per"
       .. " paragraph) so the user can copy it from Neovim, and you also copy that same text to the system"
       .. " clipboard with pbcopy.",

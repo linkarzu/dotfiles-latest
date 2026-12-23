@@ -3480,8 +3480,8 @@ end
 -- Which heading of a handoff is the old one and which goes on, after
 -- <leader>aH: both have the same title and only "(part N)" at the end told them
 -- apart (2026-12-23). The old idea (its "### Handoff" links to the next part)
--- gets "⏹ OLD, continued in part 2" before its title, the last part "▶ CURRENT,
--- part 2". Worked out from the note's text, so earlier handoffs have them too.
+-- gets "⏹ OLD" before its title, the last part "▶ NEW": short, "OLD, continued
+-- in part 2" made the heading too long. Worked out from the note's text, so earlier handoffs have them too.
 -- Drawn, not an emoji in the heading: markdown-oxide follows links with
 -- emojis, but one added to the old heading breaks every link to it. Inline
 -- text, which Neovim still draws on a closed fold
@@ -3513,14 +3513,13 @@ function moves.mark_parts(buf)
       end
       local label, hl
       if idea and next_link then
-        local part = next_link:match("%(part (%d+)%)$")
-        label, hl = "⏹ OLD, continued in " .. (part and "part " .. part or "another idea"), "ClaudeIdeasOld"
+        label, hl = "⏹ OLD", "ClaudeIdeasOld"
       elseif idea and h.title:match("%(part %d+%)$") then
-        label, hl = "▶ CURRENT, part " .. h.title:match("%(part (%d+)%)$"), "ClaudeIdeasCurrent"
+        label, hl = "▶ NEW", "ClaudeIdeasNew"
       end
       if label then
         api.nvim_buf_set_extmark(buf, moves.ns_parts, h.row, #lines[h.row + 1]:match("^##%s+"), {
-          virt_text = { { label, { "Headline2Bg", hl } }, { "  ", "Headline2Bg" } },
+          virt_text = { { label, { "Headline2Bg", hl } }, { " ", "Headline2Bg" } },
           virt_text_pos = "inline",
           right_gravity = false,
         })
@@ -7135,9 +7134,10 @@ function M.setup()
     ClaudeIdeasYou = "Special",
     -- what's left for me in an answer box, todo_marks
     ClaudeIdeasTodo = "DiagnosticWarn",
-    -- the headings of a handoff, moves.mark_parts
-    ClaudeIdeasOld = "Comment",
-    ClaudeIdeasCurrent = "DiagnosticOk",
+    -- the headings of a handoff, moves.mark_parts: not the gray of the folder
+    -- line or the purple of "done". eldritch.lua makes the old one orange
+    ClaudeIdeasOld = "DiagnosticWarn",
+    ClaudeIdeasNew = "DiagnosticInfo",
   }) do
     api.nvim_set_hl(0, name, { link = link, default = true })
   end

@@ -219,6 +219,8 @@ return {
         DiagnosticWarn = { fg = colors["linkarzu_color12"] },
         DiagnosticOk = { fg = colors["linkarzu_color04"] },
         DiagnosticError = { fg = colors["linkarzu_color11"] },
+        -- "⏹ OLD" on a handed-off idea's heading (claude_ideas.lua)
+        ClaudeIdeasOld = { fg = colors["linkarzu_color08"] },
         RenderMarkdownQuote = { fg = colors["linkarzu_color12"] },
 
         -- visual mode selection

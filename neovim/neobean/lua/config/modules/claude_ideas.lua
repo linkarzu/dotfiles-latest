@@ -317,6 +317,46 @@ local function squash(parts)
   return vim.trim((table.concat(parts, " "):gsub("%s+", " ")))
 end
 
+-- A list item, bullet or numbered, at any indent
+function sent.item(line)
+  return line:match("^%s*[-*+]%s") ~= nil or line:match("^%s*%d+[.)]%s") ~= nil
+end
+
+-- A request's lines as its Claude log entry at indent out: its own text in
+-- one line, without the marker, and the bullets under it as lines nested
+-- below the entry. The bullets next to a "- @cl; ..." go one level deeper,
+-- the ones already under it keep their level. All of them used to be joined
+-- with the text, "text - bullet - ![Image](...) - bullet" (2026-12-23)
+function sent.entry(lines, out)
+  local text, _, base = parse_prompt(lines[1])
+  local head, i = { text or lines[1] }, 2
+  while i <= #lines and not sent.item(lines[i]) do
+    table.insert(head, lines[i])
+    i = i + 1
+  end
+  base = base or 0
+  -- "1. @cl; ..." followed by "2. ...": a list that doesn't start at 1 right
+  -- under text is more text for Markdown, so those become bullets
+  local number = (lines[i] or ""):match("^%s*(%d+)[.)]%s")
+  local renumber = number and tonumber(number) ~= 1 and #lines[i]:match("^%s*")
+  local rest, shift = {}, 0
+  for j = i, #lines do
+    local line = lines[j]
+    local indent = #line:match("^%s*")
+    local body = line:sub(indent + 1)
+    if sent.item(line) then
+      if indent <= base then
+        base, shift = indent, 2
+      end
+      if indent == renumber then
+        body = body:gsub("^%d+[.)]%s+", "- ")
+      end
+    end
+    table.insert(rest, string.rep(" ", out + math.max(indent - base + shift, 2)) .. body)
+  end
+  return squash(head), rest
+end
+
 -- The code blocks under a request whose lines end at index i of lines. The
 -- formatter always puts a blank line before and after a fence, so a code
 -- block bridges them: a fence after only blank lines opens one, it goes whole
@@ -449,7 +489,7 @@ local function prompt_blocks(buf, sec)
       collecting = false
     elseif line:match("^[-*+]%s") then
       entry, collecting = { (line:gsub("^[-*+]%s+", "")) }, true
-    elseif collecting and not blank(line) and not line:match("^%s*[-*+]%s") then
+    elseif collecting and not blank(line) and not sent.item(line) then
       table.insert(entry, line)
     else
       collecting = false
@@ -2594,7 +2634,7 @@ local function newest_first(idea, sec)
         item, own = { line }, 1
       elseif item and not blank(line) then
         table.insert(item, line)
-        if own == #item - 1 and not line:match("^%s*[-*+]%s") then
+        if own == #item - 1 and not sent.item(line) then
           own = #item
         end
       end
@@ -2736,17 +2776,25 @@ local function log_prompts(idea, summary)
     p.extra = {}
     -- its code blocks are in its own rows, after its text (sent.code_below):
     -- they go whole, without the blank lines between them
-    local fence, code = false, false
+    local fence, code, own = false, false, {}
     for r = p.first, p.last do
       local line = line_at(idea.buf, r) or ""
       local is_fence = sent.fence_line(line)
       code = code or is_fence
       if code and (fence or is_fence or not blank(line)) then
         table.insert(p.extra, blank(line) and "" or "  " .. line)
+      elseif not code and not blank(line) then
+        table.insert(own, line)
       end
       if is_fence then
         fence = not fence
       end
+    end
+    -- its bullets stay bullets, under its text
+    if own[1] and is_prompt(own[1]) then
+      local rest
+      p.text, rest = sent.entry(own, 0)
+      p.extra = vim.list_extend(rest, p.extra)
     end
     local row = p.last + 1
     while row <= body_last do
@@ -2780,11 +2828,18 @@ local function log_prompts(idea, summary)
   -- above them stay put
   for i = #replies, 1, -1 do
     local p = replies[i]
-    local line = string.format("%s- %s %s", string.rep(" ", p.indent), stamp, p.text)
+    local own = vim.tbl_filter(function(l)
+      return not blank(l)
+    end, lines_of(idea.buf, p.first, p.last + 1))
+    local text, rest = p.text, {}
+    if own[1] and is_prompt(own[1]) then
+      text, rest = sent.entry(own, p.indent)
+    end
+    local line = string.format("%s- %s %s", string.rep(" ", p.indent), stamp, text)
     if i == #replies then
       line = line .. " → " .. summary
     end
-    api.nvim_buf_set_lines(idea.buf, p.first, p.last + 1, false, { line })
+    api.nvim_buf_set_lines(idea.buf, p.first, p.last + 1, false, vim.list_extend({ line }, rest))
   end
   for i = #body, 1, -1 do
     api.nvim_buf_set_lines(idea.buf, body[i].first, body[i].last + 1, false, {})
@@ -3792,7 +3847,7 @@ local function newest_result(log_lines, newest_first)
         text = rest,
         top = top,
       }
-    elseif item and not blank(line) and not line:match("^%s*[-*+]%s") then
+    elseif item and not blank(line) and not sent.item(line) then
       item.text = item.text .. " " .. vim.trim(line)
     else
       close()
@@ -6815,7 +6870,7 @@ reply_to = function(idea, text)
         repeat
           found = found or line_at(idea.buf, r):find("→", 1, true) ~= nil
           r = r + 1
-        until r > sec.last or not line_at(idea.buf, r):match("^%s+[^-*+%s]")
+        until r > sec.last or not line_at(idea.buf, r):match("^%s+%S") or sent.item(line_at(idea.buf, r))
       end
       if found then
         at = row

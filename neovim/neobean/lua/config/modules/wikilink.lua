@@ -269,4 +269,47 @@ function M.formatexpr()
   return 1
 end
 
+-- <leader>ay: copies [[note#Heading]] to the system clipboard, to paste the
+-- link in another note or an @cl; line. It's the heading the cursor is on (or
+-- its closed fold), from the text below the nearest one above, any level
+function M.copy_heading()
+  local name = api.nvim_buf_get_name(0)
+  if vim.bo.filetype ~= "markdown" or name == "" then
+    vim.notify("Copy a heading's link only from a markdown note", vim.log.levels.WARN)
+    return
+  end
+  local row = api.nvim_win_get_cursor(0)[1]
+  local closed = vim.fn.foldclosed(row)
+  if closed ~= -1 then
+    row = closed
+  end
+  -- from the top, to skip "# comment" lines inside code blocks
+  local title, fence
+  for _, line in ipairs(api.nvim_buf_get_lines(0, 0, row, false)) do
+    local f = line:match("^%s*(```)") or line:match("^%s*(~~~)")
+    if f then
+      if not fence then
+        fence = f
+      elseif fence == f then
+        fence = nil
+      end
+    elseif not fence then
+      local text = line:match("^#+%s+(.-)%s*$")
+      title = text and text ~= "" and text:gsub("%s+#+$", "") or title
+    end
+  end
+  if not title then
+    vim.notify("No heading above the cursor", vim.log.levels.WARN)
+    return
+  end
+  local link = "[[" .. vim.fn.fnamemodify(name, ":t:r") .. "#" .. title .. "]]"
+  vim.fn.setreg("+", link)
+  -- Claude renames a "New idea" placeholder on its first run
+  if title:match("^New idea[%s%d()]*$") then
+    vim.notify("Copied " .. link .. "\nClaude renames this heading, the link will break", vim.log.levels.WARN)
+    return
+  end
+  vim.notify("Copied " .. link)
+end
+
 return M

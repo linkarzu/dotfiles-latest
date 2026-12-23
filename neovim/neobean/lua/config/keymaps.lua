@@ -2061,6 +2061,9 @@ if vim.uv.fs_stat(vim.fn.expand("~/github/dotfiles-private/neovim/claude-ideas-o
     claude_ideas.new_linked({ handoff = true })
   end, { desc = "[P]Hand off this idea to a new one, linked both ways" })
   vim.keymap.set("n", "<leader>ar", claude_ideas.prompt_below, { desc = "[P]Reply with an @cl; line below (like o ;cl)" })
+  vim.keymap.set("n", "<leader>ay", function()
+    require("config.modules.wikilink").copy_heading()
+  end, { desc = "[P]Copy this heading's [[wikilink]]" })
 end
 
 -- Alternative solution proposed by @cashplease-s9m in my video

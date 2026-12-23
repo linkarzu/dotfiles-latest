@@ -1702,6 +1702,8 @@ end
 image_keymap("o", "open_preview", "[P](macOS) Open image under cursor in Preview")
 image_keymap("f", "open_finder", "[P](macOS) Open image under cursor in Finder")
 image_keymap("p", "copy_path", "[P]Copy full image path to system clipboard")
+-- To read the path under the preview, it shows again when I come back to the line
+image_keymap("h", "toggle_preview", "[P]Hide image preview on this line")
 -- Also updates the note's other links to the same image lamw25wmal
 image_keymap("R", "rename", "[P]Rename image under cursor")
 -- Moves the file to the trash and removes its link from the note

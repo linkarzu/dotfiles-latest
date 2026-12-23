@@ -2,7 +2,8 @@
 -- ~/github/dotfiles-latest/neovim/neobean/lua/config/modules/images.lua
 --
 -- The image under the cursor, for the <leader>i keymaps: open in Preview (io),
--- show in Finder (if), copy path (ip), rename (iR), delete (id).
+-- show in Finder (if), copy path (ip), rename (iR), delete (id), hide its
+-- preview (ih).
 -- Each keymap had its own copy of the code that finds the image, which only
 -- understood ./relative paths, so ~/ and / links and %20 in a path failed
 -- (2026-12-23)
@@ -157,6 +158,69 @@ local function close_preview()
   if ok and doc.hover_close then
     pcall(doc.hover_close)
   end
+end
+
+-------------------------------------------------------------------------------
+--                       Hide the preview
+-------------------------------------------------------------------------------
+
+-- Buffer and line where the preview stays closed, nil when none
+local hidden
+
+local function is_hidden()
+  return hidden ~= nil
+    and hidden.buf == vim.api.nvim_get_current_buf()
+    and hidden.row == vim.api.nvim_win_get_cursor(0)[1]
+end
+
+-- Snacks opens the preview again on every cursor move, so closing it isn't
+-- enough. Its autocmds keep their own reference to doc.hover, but hover looks up
+-- doc.at_cursor each time, so that's the one to wrap: on the hidden line it
+-- answers that there's no image
+local snacks_at_cursor
+local function wrap_snacks(doc)
+  if snacks_at_cursor then
+    return
+  end
+  snacks_at_cursor = doc.at_cursor
+  doc.at_cursor = function(cb)
+    snacks_at_cursor(function(...)
+      if is_hidden() then
+        return cb()
+      end
+      cb(...)
+    end)
+  end
+end
+
+-- Hides the preview of the image under the cursor to read its path. It's back
+-- after leaving the line and returning, or with the same key (2026-12-23)
+function M.toggle_preview()
+  local doc = require("snacks.image.doc")
+  wrap_snacks(doc)
+  if is_hidden() then
+    hidden = nil
+    doc.hover()
+    return
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  local row = vim.api.nvim_win_get_cursor(0)[1]
+  snacks_at_cursor(function(src)
+    if not src then
+      return warn("No image found under the cursor")
+    end
+    hidden = { buf = buf, row = row }
+    doc.hover_close()
+    vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufLeave", "WinLeave" }, {
+      group = vim.api.nvim_create_augroup("linkarzu_image_hidden", { clear = true }),
+      callback = function(ev)
+        if ev.event:find("Leave") or not is_hidden() then
+          hidden = nil
+          return true
+        end
+      end,
+    })
+  end)
 end
 
 function M.open_preview()

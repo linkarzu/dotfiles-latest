@@ -6015,72 +6015,29 @@ function saved.run_label(idea, run)
   return os.date("%m-%d %H:%M", run.at) .. (run.live and " (working)" or "")
 end
 
--- A float with one run's diff, plain (V in a question draws it in delta): [ older run,
--- ] newer one, p picks one from the list (<leader>aG), q closes
+-- One run's diff in delta, the same view V in a question opens (delta_view):
+-- [ older run, ] newer one, p picks one from the list (<leader>aG), q closes
 function saved.show_run(idea, runs, i)
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  local width = math.min(110, vim.o.columns - 8)
-  local height = math.max(3, vim.o.lines - 8)
-  local win = api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
-    col = math.floor((vim.o.columns - width) / 2),
-    style = "minimal",
-    border = "rounded",
-    title = " " .. idea.title .. " ",
-    title_pos = "left",
-    footer = " [ older · ] newer · p pick · q close ",
-    footer_pos = "right",
-  })
-  vim.wo[win].wrap = true
-  local function draw()
-    local run = runs[i]
-    local lines = saved.run_lines(idea, run)
-    vim.bo[buf].modifiable = true
-    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-    vim.bo[buf].modifiable = false
-    vim.bo[buf].filetype = "diff"
-    api.nvim_win_set_config(win, {
-      title = string.format(" What %s's run of %s changed (%d/%d) ", idea.title, saved.run_label(idea, run), i, #runs),
-      title_pos = "left",
-      height = math.max(3, math.min(#lines, vim.o.lines - 8)),
-    })
-    api.nvim_win_set_cursor(win, { 1, 0 })
-  end
-  local function close()
-    if api.nvim_win_is_valid(win) then
-      api.nvim_win_close(win, true)
-    end
-  end
+  local run = runs[i]
   local function step(by)
-    local to = i + by
-    if to < 1 or to > #runs then
-      vim.notify(by > 0 and "No older run" or "No newer run", vim.log.levels.INFO, { title = "Claude" })
-      return
+    return function()
+      local to = i + by
+      if to < 1 or to > #runs then
+        vim.notify(by > 0 and "No older run" or "No newer run", vim.log.levels.INFO, { title = "Claude" })
+        to = i
+      end
+      saved.show_run(idea, runs, to)
     end
-    i = to
-    draw()
   end
-  for lhs, fn in pairs({
-    q = close,
-    ["<Esc>"] = close,
-    ["["] = function()
-      step(1)
-    end,
-    ["]"] = function()
-      step(-1)
-    end,
-    p = function()
-      close()
-      M.run_diffs()
-    end,
-  }) do
-    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
-  end
-  draw()
+  require("config.modules.delta_view").open(
+    saved.run_lines(idea, run),
+    string.format(" What %s's run of %s changed (%d/%d) ", idea.title, saved.run_label(idea, run), i, #runs),
+    api.nvim_get_current_win(),
+    {
+      footer = " j/k Ctrl-d/u scroll · [ older · ] newer · p pick · q close ",
+      keys = { ["["] = step(1), ["]"] = step(-1), p = M.run_diffs },
+    }
+  )
 end
 
 function saved.idea_with_runs()
@@ -6111,7 +6068,7 @@ function M.run_diff()
 end
 
 -- <leader>aG: every saved run of the idea under the cursor, the diff in the
--- preview, Enter opens it in the float
+-- preview, Enter opens it in delta like <leader>ag
 function M.run_diffs()
   local idea, runs = saved.idea_with_runs()
   if not idea then

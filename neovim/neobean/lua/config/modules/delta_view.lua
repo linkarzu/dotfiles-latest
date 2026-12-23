@@ -2,12 +2,15 @@
 -- side like lazygit (one column under 120 columns, the phone), in a terminal
 -- buffer with no process behind it so j/k, Ctrl-d/u and / work. q, Esc or V
 -- close it and go back to the window back. Without delta, the plain diff.
--- Claude ideas' questions open it with V (the run's changes)
+-- Claude ideas' questions open it with V (the run's changes), <leader>ag and
+-- <leader>aG with a saved run's. opts.keys: more keys (lhs -> function, the
+-- view closes before it runs), opts.footer: the footer that names them
 
 local M = {}
 local api = vim.api
 
-function M.open(lines, title, back)
+function M.open(lines, title, back, opts)
+  opts = opts or {}
   local width = vim.o.columns - 4
   local height = vim.o.lines - 5
   local args = { "delta", "--dark", "--paging=never", "--syntax-theme", "base16-256", "--width", tostring(width - 1) }
@@ -30,7 +33,7 @@ function M.open(lines, title, back)
     border = "rounded",
     title = title,
     title_pos = "left",
-    footer = " j/k Ctrl-d/u scroll · q back ",
+    footer = opts.footer or " j/k Ctrl-d/u scroll · q back ",
     zindex = 100,
     footer_pos = "right",
   })
@@ -50,14 +53,21 @@ function M.open(lines, title, back)
     vim.bo[buf].filetype = "diff"
     vim.bo[buf].modifiable = false
   end
+  local function close()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+    if back and api.nvim_win_is_valid(back) then
+      api.nvim_set_current_win(back)
+    end
+  end
   for _, lhs in ipairs({ "q", "<Esc>", "V" }) do
+    vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true })
+  end
+  for lhs, fn in pairs(opts.keys or {}) do
     vim.keymap.set("n", lhs, function()
-      if api.nvim_win_is_valid(win) then
-        api.nvim_win_close(win, true)
-      end
-      if back and api.nvim_win_is_valid(back) then
-        api.nvim_set_current_win(back)
-      end
+      close()
+      fn()
     end, { buffer = buf, nowait = true })
   end
 end
